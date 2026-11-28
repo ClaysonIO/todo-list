@@ -7,6 +7,8 @@ export interface ListActions {
   edit(id: string, text: string): void;
   remove(id: string): void;
   renew(id: string): void;
+  /** Set the timer to run out `hours` from now. */
+  setHoursLeft(id: string, hours: number): void;
   reordered(): void;
 }
 
@@ -44,17 +46,17 @@ export function refreshTimers(state: State, now = Date.now()): void {
   const byId = new Map(state.items.map((i) => [i.id, i]));
   for (const btn of listEl.querySelectorAll<HTMLButtonElement>('.timer')) {
     const item = byId.get(btn.dataset.id ?? '');
-    if (item) applyTimer(btn, item, now);
+    if (item) applyTimer(btn, item, now, state.ttlHours);
   }
 }
 
-function applyTimer(btn: HTMLButtonElement, item: Item, now: number): void {
+function applyTimer(btn: HTMLButtonElement, item: Item, now: number, ttlHours: number): void {
   const { text, cls } = timeLeftLabel(item.expiresAt, now);
   const label = btn.querySelector('.left');
   if (label && label.textContent !== text) label.textContent = text;
   btn.classList.toggle('low', cls === 'low');
   btn.classList.toggle('crit', cls === 'crit');
-  btn.title = `Expires ${new Date(item.expiresAt).toLocaleString()} · tap to renew for 30h`;
+  btn.title = `Expires ${new Date(item.expiresAt).toLocaleString()} · tap to renew for ${ttlHours}h · hold to set`;
 }
 
 function renderRow(item: Item, state: State, actions: ListActions, now: number): HTMLLIElement {
@@ -64,8 +66,10 @@ function renderRow(item: Item, state: State, actions: ListActions, now: number):
       class: 'timer',
       type: 'button',
       'data-id': item.id,
-      'aria-label': 'Renew 30 hour timer',
+      'aria-label': 'Renew timer. Press and hold to set the hours remaining',
       onclick: (e) => {
+        // The click that ends a press-and-hold must not also renew.
+        if (wasHeld()) return;
         const btn = e.currentTarget as HTMLButtonElement;
         actions.renew(item.id);
         btn.classList.remove('pulse');
@@ -77,7 +81,8 @@ function renderRow(item: Item, state: State, actions: ListActions, now: number):
     svg(ICON_CLOCK),
     h('span', { class: 'left' }, ''),
   ) as HTMLButtonElement;
-  applyTimer(timer, item, now);
+  applyTimer(timer, item, now, state.ttlHours);
+  const wasHeld = attachHold(timer, () => openHoursDialog(item, actions));
 
   const text = h(
     'span',
@@ -113,6 +118,104 @@ function renderRow(item: Item, state: State, actions: ListActions, now: number):
   attachDrag(handle, row, state, actions);
   if (editingId === item.id) queueMicrotask(startEdit);
   return row;
+}
+
+// ---------------------------------------------------------------------------
+// Press and hold the timer to set the hours remaining by hand
+// ---------------------------------------------------------------------------
+
+const HOLD_MS = 500;
+const HOLD_SLOP_PX = 10;
+const MAX_HOURS_LEFT = 9999;
+
+/**
+ * Call `onHold` when `btn` is pressed for HOLD_MS without moving (or
+ * right-clicked). Returns a function that reports, once, whether the press
+ * that just ended was a hold, so the click handler can ignore it.
+ */
+function attachHold(btn: HTMLButtonElement, onHold: () => void): () => boolean {
+  let timer: number | undefined;
+  let held = false;
+  let start = { x: 0, y: 0 };
+  const cancel = () => {
+    window.clearTimeout(timer);
+    timer = undefined;
+  };
+  const fire = () => {
+    cancel();
+    held = true;
+    onHold();
+  };
+  btn.addEventListener('pointerdown', (e) => {
+    cancel();
+    held = false;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    start = { x: e.clientX, y: e.clientY };
+    timer = window.setTimeout(fire, HOLD_MS);
+  });
+  btn.addEventListener('pointermove', (e) => {
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > HOLD_SLOP_PX) cancel();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(type, cancel);
+  // Android raises this for a long press; on desktop it is a right-click.
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (!held) fire();
+  });
+  return () => {
+    const was = held;
+    held = false;
+    return was;
+  };
+}
+
+function openHoursDialog(item: Item, actions: ListActions): void {
+  if (document.querySelector('dialog.hours-dialog')) return;
+  const left = Math.max(0, item.expiresAt - Date.now()) / 3_600_000;
+  const input = h('input', {
+    id: 'hours-left',
+    type: 'number',
+    inputmode: 'decimal',
+    min: '0',
+    max: MAX_HOURS_LEFT,
+    step: 'any',
+    required: true,
+    value: String(Math.max(0.1, Math.round(left * 10) / 10)),
+  }) as HTMLInputElement;
+  const error = h('div', { class: 'hint err', role: 'alert' });
+  const form = h(
+    'form',
+    { method: 'dialog', autocomplete: 'off', novalidate: true },
+    h('h2', { id: 'hours-title' }, 'Hours remaining'),
+    h('p', { class: 'task' }, item.text),
+    h('div', { class: 'field' }, h('label', { for: 'hours-left' }, 'Hours until this item expires'), input, error),
+    h(
+      'div',
+      { class: 'btn-row' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: 'btn', type: 'submit' }, 'Set'),
+    ),
+  );
+  const dialog = h('dialog', { class: 'hours-dialog', 'aria-labelledby': 'hours-title' }, form) as HTMLDialogElement;
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const hours = Number(input.value);
+    if (!input.value.trim() || !Number.isFinite(hours) || hours <= 0 || hours > MAX_HOURS_LEFT) {
+      error.textContent = `Enter a number of hours above 0, up to ${MAX_HOURS_LEFT}.`;
+      input.focus();
+      return;
+    }
+    dialog.close();
+    actions.setHoursLeft(item.id, hours);
+  });
+  // A tap on the backdrop lands on the dialog element itself.
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  input.select();
 }
 
 function beginEdit(row: HTMLLIElement, textEl: HTMLElement, item: Item, actions: ListActions): void {

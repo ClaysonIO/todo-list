@@ -9,7 +9,7 @@ screen as fast as possible after tapping the icon.**
 
 - Type at the top and press Enter to add an item (the input keeps focus so you can add several in a row).
 - Tap an item's text to edit it inline. Tap ✕ twice to delete (the first tap arms it red for three seconds). Drag the ⋮⋮ handle to reorder.
-- Every item has a **30-hour timer**, shown as a small clock on the right. Tap the clock to renew it for another 30 hours. When it runs out the item is removed, checked or not.
+- Every item has a **24-hour timer**, shown as a small clock on the right. Tap the clock to restart it, or press and hold the clock to type in the hours remaining. The lifetime is 24 hours by default and can be changed in Settings. When it runs out the item is removed, checked or not.
 - Checked items move to the bottom of the list and are cleared at **1:00 am** even if their timer has not run out.
 - The **Calendar** page shows a month at a time; swipe up for the next month and down for the previous one. Coloured dots mark days with tasks: open (today), planned one-offs, recurring runs of scheduled tasks, done, and missed. Tap a day to see its tasks, and add tasks to today or any future day (a future task joins the list at midnight on its day). Checked tasks sit on the day they were checked, tasks that expired unchecked on the day they were created, and open tasks on today.
 - The **Expired** page lists everything that left the list, grouped and sorted by day.
@@ -158,7 +158,7 @@ Then set `plugins.CapacitorUpdater.autoUpdate` to `true` in
 ## Behaviour details
 
 - **Timer expiry** and the **1 am clear** are evaluated when the app starts, when it returns to the foreground, and every 30 seconds while it is open. If the app was closed at 1 am, checked items are cleared on the next launch and recorded in history with a 1:00 am timestamp.
-- **Scheduled tasks** are evaluated at the same moments. If the app was closed across several occurrences (e.g. a daily task and the phone was off for three days) one item is added, not three, and it gets a full 30-hour timer from the moment it appears. Re-enabling a paused schedule never backfills. Editing a scheduled task only changes its future runs: items it already added keep their text and timers, and a new schedule starts counting from the edit.
+- **Scheduled tasks** are evaluated at the same moments. If the app was closed across several occurrences (e.g. a daily task and the phone was off for three days) one item is added, not three, and it gets a full timer from the moment it appears. Re-enabling a paused schedule never backfills. Editing a scheduled task only changes its future runs: items it already added keep their text and timers, and a new schedule starts counting from the edit.
 - **Reordering** is only within the unchecked group or the checked group; a checked item can never sit above an unchecked one.
 - **History** is capped at 2000 entries and can be cleared from the Expired page.
 - **CSV export** contains active, checked and expired items with ISO-8601 timestamps. On Android it opens the system share sheet; in a browser it downloads.

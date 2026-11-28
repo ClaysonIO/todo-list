@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromCsv, parseCsv, toCsv } from '../src/csv';
-import { addItem, addPlanned, emptyState, mergeImport, sweep, toggleItem, TTL_MS } from '../src/store';
+import { addItem, addPlanned, emptyState, mergeImport, sweep, toggleItem, DEFAULT_TTL_MS } from '../src/store';
 
 const H = 3_600_000;
 
@@ -55,7 +55,7 @@ describe('fromCsv', () => {
     const r = fromCsv(csv);
     expect(r.skipped).toBe(3);
     expect(r.items).toEqual([
-      { id: 'x', text: 'ok', createdAt: Date.UTC(2026, 9, 25), expiresAt: Date.UTC(2026, 9, 25) + TTL_MS, done: false, doneAt: null },
+      { id: 'x', text: 'ok', createdAt: Date.UTC(2026, 9, 25), expiresAt: Date.UTC(2026, 9, 25) + DEFAULT_TTL_MS, done: false, doneAt: null },
     ]);
   });
 });

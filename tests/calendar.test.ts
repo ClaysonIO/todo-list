@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { calendarEntries, monthGrid } from '../src/calendar';
-import { TTL_MS, addPlanned, addSchedule, deserialize, emptyState, localDateKey, serialize, sweep, toggleItem } from '../src/store';
+import { calendarEntries, matchesTask, monthGrid, taskOptions } from '../src/calendar';
+import { DEFAULT_TTL_MS, addPlanned, addSchedule, deserialize, emptyState, localDateKey, serialize, sweep, toggleItem } from '../src/store';
 import type { State } from '../src/types';
 
 const local = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi, 0, 0).getTime();
@@ -96,11 +96,55 @@ describe('planned tasks', () => {
     const later = local(2026, 10, 27, 7);
     expect(sweep(s, later)).toMatchObject({ planned: 1, scheduled: 0 });
     expect(s.planned).toHaveLength(0);
-    expect(s.items[0]).toMatchObject({ text: 'call mum', createdAt: local(2026, 10, 27), expiresAt: later + TTL_MS, done: false });
+    expect(s.items[0]).toMatchObject({ text: 'call mum', createdAt: local(2026, 10, 27), expiresAt: later + DEFAULT_TTL_MS, done: false });
   });
   it('survive a save and load', () => {
     const s = emptyState();
     addPlanned(s, 'x', local(2026, 10, 27), 0);
     expect(deserialize(serialize(s)).planned).toEqual(s.planned);
+  });
+});
+
+describe('task filter', () => {
+  const now = local(2026, 10, 27, 12);
+  function sample(): State {
+    const s = emptyState();
+    addSchedule(s, 'Water plants', '0 9 * * *', now);
+    addSchedule(s, 'Bins', '0 9 * * 2', now);
+    s.expired.push({ id: 'e1', text: 'water plants', createdAt: local(2026, 10, 20, 9), expiredAt: local(2026, 10, 21, 1), done: true, doneAt: local(2026, 10, 20, 10), reason: 'nightly' });
+    s.expired.push({ id: 'e2', text: 'Water plants', createdAt: local(2026, 10, 21, 9), expiredAt: local(2026, 10, 22, 9), done: false, reason: 'timer' });
+    s.expired.push({ id: 'e3', text: 'Call mum', createdAt: local(2026, 10, 21, 9), expiredAt: local(2026, 10, 22, 9), done: false, reason: 'timer' });
+    addPlanned(s, 'Buy plant food', local(2026, 10, 29), now);
+    return s;
+  }
+  const filtered = (s: State, query: string, exact: boolean) => {
+    const out: Record<string, string[]> = {};
+    for (const [key, list] of calendarEntries(s, local(2026, 10, 1), local(2026, 11, 1), now, { query, exact })) out[key] = list.map((e) => `${e.kind}:${e.text}`);
+    return out;
+  };
+
+  it('lists scheduled tasks first, then other names, without duplicates', () => {
+    expect(taskOptions(sample())).toEqual([
+      { text: 'Water plants', scheduled: true },
+      { text: 'Bins', scheduled: true },
+      { text: 'Buy plant food', scheduled: false },
+      { text: 'Call mum', scheduled: false },
+    ]);
+  });
+  it('a picked task shows only that task: its history and its future runs', () => {
+    const out = filtered(sample(), 'Water plants', true);
+    expect(out['2026-10-20']).toEqual(['done:water plants']);
+    expect(out['2026-10-21']).toEqual(['missed:Water plants']);
+    expect(out['2026-10-28']).toEqual(['recurring:Water plants']);
+    expect(out['2026-10-29']).toEqual(['recurring:Water plants']);
+    expect(Object.values(out).flat().every((e) => e.toLowerCase().endsWith(':water plants'))).toBe(true);
+  });
+  it('a typed search matches part of the name, ignoring case', () => {
+    const out = filtered(sample(), ' PLANT ', false);
+    expect(out['2026-10-29']).toEqual(['planned:Buy plant food', 'recurring:Water plants']);
+    expect(out['2026-10-21']).toEqual(['missed:Water plants']);
+    expect(matchesTask('Bins', { query: 'bin', exact: false })).toBe(true);
+    expect(matchesTask('Bins', { query: 'bin', exact: true })).toBe(false);
+    expect(matchesTask('Bins', { query: '  ', exact: true })).toBe(true);
   });
 });

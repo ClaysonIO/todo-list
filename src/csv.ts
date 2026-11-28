@@ -1,4 +1,4 @@
-import { TTL_MS, uid } from './store';
+import { DEFAULT_TTL_MS, uid } from './store';
 import type { ExpiredItem, Item, Planned, State } from './types';
 
 function cell(v: string | number | boolean | null): string {
@@ -76,8 +76,11 @@ export interface CsvImport {
   skipped: number;
 }
 
-/** Read a CSV written by toCsv back into items, history and planned tasks. Throws if it is not one. */
-export function fromCsv(text: string): CsvImport {
+/**
+ * Read a CSV written by toCsv back into items, history and planned tasks.
+ * Rows without an expiry get `ttlMs` from when they were created. Throws if it is not one.
+ */
+export function fromCsv(text: string, ttlMs = DEFAULT_TTL_MS): CsvImport {
   const [header, ...rows] = parseCsv(text.replace(/^﻿/, ''));
   const col = new Map((header ?? []).map((name, i) => [name.trim(), i]));
   for (const name of ['id', 'text', 'status', 'created_at']) {
@@ -107,7 +110,7 @@ export function fromCsv(text: string): CsvImport {
         id,
         text,
         createdAt,
-        expiresAt: time(r, 'expires_at') ?? createdAt + TTL_MS,
+        expiresAt: time(r, 'expires_at') ?? createdAt + ttlMs,
         done,
         doneAt: done ? (time(r, 'done_at') ?? createdAt) : null,
       });
