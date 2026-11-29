@@ -1,7 +1,11 @@
 import { lastFiredBetween, parseCron } from './cron';
 import type { ExpiredItem, ExpiryReason, Item, Planned, Schedule, State, Theme } from './types';
 
-export const TTL_MS = 30 * 60 * 60 * 1000; // 30 hours
+export const DEFAULT_TTL_HOURS = 24; // how long an item lasts unless changed in settings
+export const MIN_TTL_HOURS = 1;
+export const MAX_TTL_HOURS = 999;
+const HOUR_MS = 60 * 60 * 1000;
+export const DEFAULT_TTL_MS = DEFAULT_TTL_HOURS * HOUR_MS;
 export const NIGHTLY_HOUR = 1; // checked items are cleared at 01:00 local time
 export const MAX_EXPIRED = 2000; // history cap so localStorage never balloons
 export const STORAGE_KEY = 'quicktodo.v1';
@@ -13,7 +17,7 @@ export function uid(): string {
 }
 
 export function emptyState(): State {
-  return { items: [], expired: [], schedules: [], planned: [], theme: 'system' };
+  return { items: [], expired: [], schedules: [], planned: [], theme: 'system', ttlHours: DEFAULT_TTL_HOURS };
 }
 
 /** Parse persisted JSON defensively; a corrupt blob must never block startup. */
@@ -29,12 +33,17 @@ export function deserialize(raw: string | null): State {
     if (Array.isArray(parsed.schedules)) state.schedules = parsed.schedules.filter(isSchedule);
     if (Array.isArray(parsed.planned)) state.planned = parsed.planned.filter(isPlanned);
     if (parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system') state.theme = parsed.theme;
+    // Absent on data saved before the lifetime was configurable: those get the default.
+    if (isTtlHours(parsed.ttlHours)) state.ttlHours = parsed.ttlHours;
   } catch {
     /* ignore */
   }
   return state;
 }
 
+function isTtlHours(x: unknown): x is number {
+  return typeof x === 'number' && Number.isInteger(x) && x >= MIN_TTL_HOURS && x <= MAX_TTL_HOURS;
+}
 function isItem(x: unknown): x is Item {
   const o = x as Item;
   return !!o && typeof o.id === 'string' && typeof o.text === 'string' && typeof o.expiresAt === 'number';
@@ -86,7 +95,7 @@ export function addItem(state: State, text: string, now: number): Item | null {
     id: uid(),
     text: trimmed,
     createdAt: now,
-    expiresAt: now + TTL_MS,
+    expiresAt: now + ttlMs(state),
     done: false,
     doneAt: null,
   };
@@ -118,11 +127,19 @@ export function toggleItem(state: State, id: string, now: number): boolean {
   return true;
 }
 
-/** Restart the 30-hour timer from now. */
+/** Restart the timer from now with the configured lifetime. */
 export function renewItem(state: State, id: string, now: number): boolean {
   const item = state.items.find((i) => i.id === id);
   if (!item) return false;
-  item.expiresAt = now + TTL_MS;
+  item.expiresAt = now + ttlMs(state);
+  return true;
+}
+
+/** Set the timer to run out `hours` from now (fractions allowed). False if the item is gone or hours is not positive. */
+export function setItemHoursLeft(state: State, id: string, hours: number, now: number): boolean {
+  const item = state.items.find((i) => i.id === id);
+  if (!item || !Number.isFinite(hours) || hours <= 0) return false;
+  item.expiresAt = now + Math.round(hours * HOUR_MS);
   return true;
 }
 
@@ -189,7 +206,7 @@ export interface SweepResult {
 
 /**
  * Apply everything time-based:
- *  1. items whose 30h timer ran out are moved to history (checked or not);
+ *  1. items whose timer ran out are moved to history (checked or not);
  *  2. checked items are moved to history at the 01:00 boundary;
  *  3. enabled schedules that fired since their last check add a new item;
  *  4. one-off planned tasks whose day has arrived join the list.
@@ -232,14 +249,14 @@ export function sweep(state: State, now: number): SweepResult {
     }
     // If the app was closed across several occurrences we add one item, not
     // one per missed run: a daily "water the plants" should not pile up.
-    // The item gets a full 30h timer from the moment it appears.
+    // The item gets a full timer from the moment it appears.
     const fired = lastFiredBetween(spec, schedule.checkedAt, now);
     if (fired !== null) {
       state.items.unshift({
         id: uid(),
         text: schedule.text,
         createdAt: fired,
-        expiresAt: now + TTL_MS,
+        expiresAt: now + ttlMs(state),
         done: false,
         doneAt: null,
       });
@@ -257,7 +274,7 @@ export function sweep(state: State, now: number): SweepResult {
         id: p.id,
         text: p.text,
         createdAt: p.at,
-        expiresAt: now + TTL_MS,
+        expiresAt: now + ttlMs(state),
         done: false,
         doneAt: null,
       });
@@ -345,6 +362,21 @@ export function deleteSchedule(state: State, id: string): boolean {
   const idx = state.schedules.findIndex((x) => x.id === id);
   if (idx < 0) return false;
   state.schedules.splice(idx, 1);
+  return true;
+}
+
+/** The configured item lifetime in ms. */
+export function ttlMs(state: State): number {
+  return state.ttlHours * HOUR_MS;
+}
+
+/**
+ * Change how long new and renewed items last. Timers already running keep
+ * their current expiry. False if `hours` is not a whole number in range.
+ */
+export function setTtlHours(state: State, hours: number): boolean {
+  if (!isTtlHours(hours)) return false;
+  state.ttlHours = hours;
   return true;
 }
 

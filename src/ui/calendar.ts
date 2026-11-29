@@ -1,4 +1,4 @@
-import { addDays, calendarEntries, KIND_ORDER, monthGrid, monthStart, startOfDay, type CalendarEntry, type EntryKind } from '../calendar';
+import { addDays, calendarEntries, KIND_ORDER, monthGrid, monthStart, startOfDay, taskOptions, type CalendarEntry, type EntryKind, type TaskFilter, type TaskOption } from '../calendar';
 import { describeCron } from '../cron';
 import { localDateKey } from '../store';
 import type { State } from '../types';
@@ -26,6 +26,8 @@ const SWIPE_PX = 40;
 // View state survives re-renders and route changes within a session.
 let viewMonth = monthStart(Date.now());
 let selected: number | null = startOfDay(Date.now());
+/** Show only this task's entries, and fill its days instead of dotting them. */
+let filter: TaskFilter = { query: '', exact: false };
 
 let root: HTMLElement;
 let state: State;
@@ -38,13 +40,7 @@ export function renderCalendar(el: HTMLElement, s: State, a: CalendarActions, sl
   const draft = root.querySelector<HTMLInputElement>('.cal-add input')?.value ?? '';
   clear(root);
 
-  const now = Date.now();
-  const today = startOfDay(now);
-  const days = monthGrid(viewMonth);
-  const entries = calendarEntries(state, days[0]!, addDays(days[days.length - 1]!, 1), now);
-  const month = new Date(viewMonth).getMonth();
-  const isCurrentMonth = viewMonth === monthStart(now);
-
+  const isCurrentMonth = viewMonth === monthStart(Date.now());
   root.append(
     h(
       'div',
@@ -58,7 +54,24 @@ export function renderCalendar(el: HTMLElement, s: State, a: CalendarActions, sl
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next month', onclick: () => shift(1) }, svg(ICON_DOWN)),
       ),
     ),
+    renderFilter(),
+    h('div', { class: 'cal-body' }),
   );
+  renderBody(slide, draft);
+}
+
+/** The month grid, legend and day detail. Rebuilt on its own while the filter box is being typed in. */
+function renderBody(slide: 'next' | 'prev' | null = null, draft = root.querySelector<HTMLInputElement>('.cal-add input')?.value ?? ''): void {
+  const body = root.querySelector<HTMLElement>('.cal-body');
+  if (!body) return;
+  clear(body);
+
+  const now = Date.now();
+  const today = startOfDay(now);
+  const days = monthGrid(viewMonth);
+  const filtering = filter.query.trim() !== '';
+  const entries = calendarEntries(state, days[0]!, addDays(days[days.length - 1]!, 1), now, filtering ? filter : undefined);
+  const month = new Date(viewMonth).getMonth();
 
   const weekdays = h('div', { class: 'cal-week', 'aria-hidden': 'true' });
   for (let i = 0; i < 7; i++) {
@@ -74,13 +87,15 @@ export function renderCalendar(el: HTMLElement, s: State, a: CalendarActions, sl
     if (date.getMonth() !== month) cls.push('other');
     if (day === today) cls.push('today');
     if (day === selected) cls.push('sel');
+    // Filtered: the whole square takes the colour of the day's leading kind.
+    if (filtering && kinds.length) cls.push('fill', kinds[0]!);
     const label = `${date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}${list.length ? `, ${list.length} task${list.length === 1 ? '' : 's'}` : ''}`;
     grid.append(
       h(
         'button',
         { class: cls.join(' '), type: 'button', role: 'gridcell', 'aria-label': label, 'aria-selected': day === selected ? 'true' : 'false', onclick: () => select(day) },
         h('span', { class: 'num' }, String(date.getDate())),
-        h('span', { class: 'dots' }, ...kinds.map((k) => h('i', { class: `dot ${k}` }))),
+        filtering ? null : h('span', { class: 'dots' }, ...kinds.map((k) => h('i', { class: `dot ${k}` }))),
       ),
     );
   }
@@ -89,13 +104,119 @@ export function renderCalendar(el: HTMLElement, s: State, a: CalendarActions, sl
   const legend = h('div', { class: 'cal-legend' });
   for (const k of KIND_ORDER) legend.append(h('span', {}, h('i', { class: `dot ${k}` }), KIND_LABEL[k]));
 
-  root.append(h('div', { class: 'cal' }, weekdays, grid), legend);
+  body.append(h('div', { class: 'cal' }, weekdays, grid), legend);
 
   if (selected !== null && monthStart(selected) === viewMonth) {
-    root.append(renderDay(selected, entries.get(localDateKey(selected)) ?? [], today, now, draft));
+    body.append(renderDay(selected, entries.get(localDateKey(selected)) ?? [], today, now, draft, filtering));
   } else {
-    root.append(h('p', { class: 'empty' }, 'Tap a day to see its tasks.'));
+    body.append(h('p', { class: 'empty' }, 'Tap a day to see its tasks.'));
   }
+}
+
+/**
+ * Filter box with a picklist of every task name, scheduled tasks first.
+ * Typing narrows the picklist and filters the calendar by partial match;
+ * picking a task filters to exactly that task.
+ */
+function renderFilter(): HTMLElement {
+  const options = taskOptions(state);
+  const input = h('input', {
+    type: 'text',
+    role: 'combobox',
+    placeholder: 'Filter by task',
+    'aria-label': 'Filter by task',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': 'cal-suggest',
+    enterkeyhint: 'search',
+    autocapitalize: 'off',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    value: filter.query,
+  }) as HTMLInputElement;
+  const clearBtn = h('button', { class: 'del', type: 'button', 'aria-label': 'Clear filter', title: 'Clear filter', hidden: !filter.query }, svg(ICON_X));
+  const list = h('ul', { class: 'cal-suggest', id: 'cal-suggest', role: 'listbox', 'aria-label': 'Tasks', hidden: true });
+  let shown: TaskOption[] = [];
+  let active = -1;
+
+  const close = () => {
+    list.hidden = true;
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  const highlight = (index: number) => {
+    active = index;
+    [...list.children].forEach((li, i) => {
+      li.classList.toggle('active', i === index);
+      li.setAttribute('aria-selected', i === index ? 'true' : 'false');
+      if (i === index) li.scrollIntoView({ block: 'nearest' });
+    });
+    if (index >= 0) input.setAttribute('aria-activedescendant', `cal-opt-${index}`);
+    else input.removeAttribute('aria-activedescendant');
+  };
+  const pick = (o: TaskOption) => {
+    filter = { query: o.text, exact: true };
+    input.value = o.text;
+    clearBtn.hidden = false;
+    close();
+    input.blur();
+    renderBody();
+  };
+  const open = () => {
+    const q = input.value.trim().toLowerCase();
+    shown = options.filter((o) => o.text.toLowerCase().includes(q));
+    clear(list);
+    shown.forEach((o, i) => {
+      list.append(
+        h(
+          'li',
+          { id: `cal-opt-${i}`, role: 'option', 'aria-selected': 'false', onclick: () => pick(o) },
+          h('span', { class: 't' }, o.text),
+          o.scheduled ? h('span', { class: 'badge' }, 'Scheduled') : null,
+        ),
+      );
+    });
+    if (!shown.length) list.append(h('li', { class: 'none', role: 'presentation' }, options.length ? 'No matching tasks' : 'No tasks yet'));
+    list.hidden = false;
+    active = -1;
+    input.setAttribute('aria-expanded', 'true');
+    input.removeAttribute('aria-activedescendant');
+  };
+
+  // Keep focus in the box while the picklist is tapped or scrolled.
+  list.addEventListener('pointerdown', (e) => e.preventDefault());
+  input.addEventListener('focus', open);
+  input.addEventListener('blur', close);
+  input.addEventListener('input', () => {
+    filter = { query: input.value, exact: false };
+    clearBtn.hidden = !input.value;
+    open();
+    renderBody();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (list.hidden) open();
+      if (shown.length) highlight((active + (e.key === 'ArrowDown' ? 1 : shown.length - (active < 0 ? 0 : 1))) % shown.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const o = shown[active];
+      if (o) pick(o);
+      else input.blur();
+    } else if (e.key === 'Escape') {
+      close();
+    }
+  });
+  clearBtn.addEventListener('click', () => {
+    filter = { query: '', exact: false };
+    input.value = '';
+    clearBtn.hidden = true;
+    close();
+    renderBody();
+  });
+
+  return h('div', { class: 'cal-filter' }, input, clearBtn, list);
 }
 
 function rerender(slide: 'next' | 'prev' | null = null): void {
@@ -154,14 +275,14 @@ function attachSwipe(grid: HTMLElement): void {
   );
 }
 
-function renderDay(day: number, list: CalendarEntry[], today: number, now: number, draft: string): HTMLElement {
+function renderDay(day: number, list: CalendarEntry[], today: number, now: number, draft: string, filtering: boolean): HTMLElement {
   const wrap = h('section', { class: 'cal-detail' });
   const heading = new Date(day).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   wrap.append(h('h2', {}, `${day === today ? `Today · ${heading}` : heading}${list.length ? ` · ${list.length}` : ''}`));
 
   const card = h('div', { class: 'card' });
   if (!list.length) {
-    card.append(h('p', { class: 'hint', style: 'padding:12px;margin:0' }, day < today ? 'Nothing on this day.' : 'Nothing planned yet.'));
+    card.append(h('p', { class: 'hint', style: 'padding:12px;margin:0' }, filtering ? 'No matching tasks on this day.' : day < today ? 'Nothing on this day.' : 'Nothing planned yet.'));
   }
   for (const e of list) card.append(renderEntry(e, now));
 

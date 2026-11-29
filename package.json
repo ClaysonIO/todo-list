@@ -2,7 +2,7 @@
   "name": "quick-todo",
   "version": "1.0.0",
   "private": true,
-  "description": "Fast, local-first Android todo app with 30-hour item timers, built with Capacitor + Capgo.",
+  "description": "Fast, local-first Android todo app with expiring item timers, built with Capacitor + Capgo.",
   "type": "module",
   "scripts": {
     "dev": "vite",

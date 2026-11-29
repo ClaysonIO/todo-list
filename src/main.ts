@@ -14,14 +14,17 @@ import {
   mergeImport,
   renewItem,
   save,
+  setItemHoursLeft,
   setTheme,
+  setTtlHours,
   sweep,
   toggleItem,
+  ttlMs,
   updateSchedule,
 } from './store';
 import type { Theme } from './types';
 import { renderCalendar, type CalendarActions } from './ui/calendar';
-import { toast } from './ui/dom';
+import { formatDateTime, toast } from './ui/dom';
 import { renderExpired } from './ui/expired';
 import { mountList, refreshTimers, renderList, type ListActions } from './ui/list';
 import { renderSettings, type SettingsActions } from './ui/settings';
@@ -77,6 +80,13 @@ const listActions: ListActions = {
       persist();
       refreshTimers(state);
     }
+  },
+  setHoursLeft(id, hours) {
+    const now = Date.now();
+    if (!setItemHoursLeft(state, id, hours, now)) return;
+    persist();
+    refreshTimers(state);
+    toast(`Expires ${formatDateTime(now + hours * 3_600_000)}`);
   },
   reordered() {
     persist();
@@ -143,6 +153,13 @@ const settingsActions: SettingsActions = {
     applyTheme(theme);
     persist();
   },
+  setTtlHours(hours) {
+    if (!setTtlHours(state, hours)) return false;
+    persist();
+    // The clocks' tooltips name the lifetime.
+    refreshTimers(state);
+    return true;
+  },
   addSchedule(text, cron) {
     if (!text.trim()) return 'Enter the task text.';
     try {
@@ -187,7 +204,7 @@ const settingsActions: SettingsActions = {
     file
       .text()
       .then((text) => {
-        const data = fromCsv(text);
+        const data = fromCsv(text, ttlMs(state));
         const added = mergeImport(state, data);
         persist();
         tick(); // imported timers may already have run out
@@ -260,6 +277,11 @@ function deferredInit(): void {
     n.initNative({
       onResume: tick,
       onBack: () => {
+        const dialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+        if (dialog) {
+          dialog.close();
+          return true;
+        }
         if (currentRoute() !== 'todo') {
           location.hash = '#/';
           return true;

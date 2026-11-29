@@ -2,7 +2,7 @@ export interface Item {
   id: string;
   text: string;
   createdAt: number;
-  /** Epoch ms when the 30-hour timer runs out. */
+  /** Epoch ms when the timer runs out. */
   expiresAt: number;
   done: boolean;
   doneAt: number | null;
@@ -50,4 +50,6 @@ export interface State {
   schedules: Schedule[];
   planned: Planned[];
   theme: Theme;
+  /** Hours a new or renewed item lasts before it expires. */
+  ttlHours: number;
 }

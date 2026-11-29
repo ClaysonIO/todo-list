@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  TTL_MS,
+  DEFAULT_TTL_MS,
   addItem,
   addSchedule,
   deleteItem,
@@ -13,6 +13,8 @@ import {
   moveItem,
   renewItem,
   serialize,
+  setItemHoursLeft,
+  setTtlHours,
   sweep,
   toggleItem,
   visibleItems,
@@ -23,14 +25,14 @@ const local = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, m
 const H = 3_600_000;
 
 describe('items', () => {
-  it('adds new items to the top with a 30h timer', () => {
+  it('adds new items to the top with the default 24h timer', () => {
     const s = emptyState();
     const now = local(2026, 9, 21, 10);
     addItem(s, 'first', now);
     addItem(s, 'second', now + 1);
     expect(s.items.map((i) => i.text)).toEqual(['second', 'first']);
-    expect(s.items[1]!.expiresAt).toBe(now + TTL_MS);
-    expect(TTL_MS).toBe(30 * H);
+    expect(s.items[1]!.expiresAt).toBe(now + DEFAULT_TTL_MS);
+    expect(DEFAULT_TTL_MS).toBe(24 * H);
   });
   it('ignores blank text', () => {
     const s = emptyState();
@@ -50,7 +52,7 @@ describe('items', () => {
     expect(toggleItem(s, item.id, now + 2 * H)).toBe(true);
     expect(item.doneAt).toBeNull();
     expect(renewItem(s, item.id, now + 5 * H)).toBe(true);
-    expect(item.expiresAt).toBe(now + 5 * H + TTL_MS);
+    expect(item.expiresAt).toBe(now + 5 * H + DEFAULT_TTL_MS);
     expect(deleteItem(s, item.id)).toBe(true);
     expect(deleteItem(s, item.id)).toBe(false);
   });
@@ -113,19 +115,19 @@ describe('sweep', () => {
     const a = addItem(s, 'a', t0)!;
     const b = addItem(s, 'b', t0)!;
     toggleItem(s, b.id, t0 + 1);
-    // 1am boundary between t0 and t0+30h will also catch b; use a window
+    // 1am boundary between t0 and t0+24h will also catch b; use a window
     // that avoids it: check just before expiry first.
-    const beforeExpiry = t0 + TTL_MS - 1;
+    const beforeExpiry = t0 + DEFAULT_TTL_MS - 1;
     // b was checked before the 1am boundary so it expires nightly; a stays.
     let r = sweep(s, beforeExpiry);
     expect(r.expired).toBe(1);
     expect(s.expired[0]!.reason).toBe('nightly');
     expect(s.items.map((i) => i.id)).toEqual([a.id]);
-    r = sweep(s, t0 + TTL_MS);
+    r = sweep(s, t0 + DEFAULT_TTL_MS);
     expect(r.expired).toBe(1);
     expect(s.items).toHaveLength(0);
     expect(s.expired[1]!.reason).toBe('timer');
-    expect(s.expired[1]!.expiredAt).toBe(t0 + TTL_MS);
+    expect(s.expired[1]!.expiredAt).toBe(t0 + DEFAULT_TTL_MS);
   });
   it('expires checked items at 1am even if the timer is fresh', () => {
     const s = emptyState();
@@ -157,7 +159,7 @@ describe('sweep', () => {
     expect(s.items[0]!.text).toBe('Water plants');
     // latest missed run wins, and the timer starts from when it appeared
     expect(s.items[0]!.createdAt).toBe(local(2026, 9, 21, 9));
-    expect(s.items[0]!.expiresAt).toBe(local(2026, 9, 21, 10) + TTL_MS);
+    expect(s.items[0]!.expiresAt).toBe(local(2026, 9, 21, 10) + DEFAULT_TTL_MS);
     expect(sched.lastFiredAt).toBe(local(2026, 9, 21, 9));
     // checked again right away: nothing new
     expect(sweep(s, local(2026, 9, 21, 10, 1)).scheduled).toBe(0);
@@ -243,5 +245,47 @@ describe('csv', () => {
     expect(lines[0]).toBe('id,text,status,created_at,expires_at,done_at,expired_at,expiry_reason');
     expect(lines[1]).toContain('"say ""hi"", friend",active,1970-01-01T00:00:00.000Z');
     expect(lines[2]).toContain('old,expired,1970-01-01T00:00:00.000Z,,,1970-01-01T00:00:01.000Z,nightly (was checked)');
+  });
+});
+
+describe('item lifetime', () => {
+  it('uses the chosen lifetime for new, renewed, scheduled and planned items', () => {
+    const s = emptyState();
+    const now = local(2026, 9, 21, 10);
+    expect(s.ttlHours).toBe(24);
+    const old = addItem(s, 'old', now)!;
+    expect(setTtlHours(s, 36)).toBe(true);
+    // Timers already running are left alone.
+    expect(old.expiresAt).toBe(now + 24 * H);
+    expect(addItem(s, 'new', now)!.expiresAt).toBe(now + 36 * H);
+    renewItem(s, old.id, now + H);
+    expect(old.expiresAt).toBe(now + 37 * H);
+    addSchedule(s, 'bins', '0 11 * * *', now);
+    sweep(s, now + 2 * H);
+    expect(s.items[0]).toMatchObject({ text: 'bins', expiresAt: now + 38 * H });
+  });
+  it('rejects lifetimes that are not whole hours in range', () => {
+    const s = emptyState();
+    for (const bad of [0, -5, 1.5, 1000, NaN, Infinity]) expect(setTtlHours(s, bad)).toBe(false);
+    expect(s.ttlHours).toBe(24);
+  });
+  it('persists, and falls back to 24h for data saved without one', () => {
+    const s = emptyState();
+    setTtlHours(s, 48);
+    expect(deserialize(serialize(s)).ttlHours).toBe(48);
+    expect(deserialize('{"items":[]}').ttlHours).toBe(24);
+    expect(deserialize('{"ttlHours":"12"}').ttlHours).toBe(24);
+    expect(deserialize('{"ttlHours":0}').ttlHours).toBe(24);
+  });
+  it('sets the hours remaining on one item by hand', () => {
+    const s = emptyState();
+    const now = local(2026, 9, 21, 10);
+    const a = addItem(s, 'a', now)!;
+    expect(setItemHoursLeft(s, a.id, 2.5, now + H)).toBe(true);
+    expect(a.expiresAt).toBe(now + 3.5 * H);
+    expect(setItemHoursLeft(s, a.id, 0, now)).toBe(false);
+    expect(setItemHoursLeft(s, a.id, NaN, now)).toBe(false);
+    expect(setItemHoursLeft(s, 'nope', 5, now)).toBe(false);
+    expect(a.expiresAt).toBe(now + 3.5 * H);
   });
 });

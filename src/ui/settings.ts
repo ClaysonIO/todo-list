@@ -1,9 +1,12 @@
 import { cronError, describeCron, nextOccurrence, parseCron } from '../cron';
+import { MAX_TTL_HOURS, MIN_TTL_HOURS } from '../store';
 import type { Schedule, State, Theme } from '../types';
 import { clear, confirmDelete, formatDateTime, h, ICON_X, svg } from './dom';
 
 export interface SettingsActions {
   setTheme(theme: Theme): void;
+  /** Returns false if the lifetime was rejected. */
+  setTtlHours(hours: number): boolean;
   addSchedule(text: string, cron: string): string | null; // returns error message or null
   editSchedule(id: string, text: string, cron: string): string | null; // returns error message or null
   toggleSchedule(id: string, enabled: boolean): void;
@@ -103,6 +106,30 @@ export function renderSettings(root: HTMLElement, state: State, actions: Setting
   // ---- Behaviour ----
   root.append(h('h2', {}, 'Behaviour'));
   const focusOn = actions.focusOnLaunch();
+  const ttlInput = h('input', {
+    id: 'ttl-hours',
+    class: 'num-input',
+    type: 'number',
+    inputmode: 'numeric',
+    min: MIN_TTL_HOURS,
+    max: MAX_TTL_HOURS,
+    step: 1,
+    value: state.ttlHours,
+  }) as HTMLInputElement;
+  const ttlHint = h('small', {}, '');
+  const showTtlHint = (error = '') => {
+    ttlHint.textContent = error || 'How long a new or renewed item lasts. Timers already running keep their time. Tap an item’s clock to restart its timer, or press and hold it to set the hours left.';
+    ttlHint.classList.toggle('err', !!error);
+  };
+  showTtlHint();
+  ttlInput.addEventListener('change', () => {
+    if (actions.setTtlHours(Number(ttlInput.value))) {
+      showTtlHint();
+    } else {
+      ttlInput.value = String(state.ttlHours);
+      showTtlHint(`Enter a whole number of hours from ${MIN_TTL_HOURS} to ${MAX_TTL_HOURS}.`);
+    }
+  });
   root.append(
     h(
       'div',
@@ -126,8 +153,10 @@ export function renderSettings(root: HTMLElement, state: State, actions: Setting
       h(
         'div',
         { class: 'row-setting' },
-        h('div', { class: 'lbl' }, 'Item lifetime', h('small', {}, 'Every item lasts 30 hours. Tap its clock to restart the timer. Checked items are cleared at 1:00 am. Tap ✕ twice to delete.')),
+        h('div', { class: 'lbl' }, h('label', { for: 'ttl-hours' }, 'Item lifetime'), ttlHint),
+        h('div', { class: 'num-field' }, ttlInput, h('span', {}, 'hours')),
       ),
+      h('div', { class: 'row-setting' }, h('div', { class: 'lbl' }, 'Clearing up', h('small', {}, 'Checked items are cleared at 1:00 am. Tap ✕ twice to delete.'))),
     ),
   );
 

@@ -21,7 +21,7 @@ export interface CalendarEntry {
   text: string;
   /** The moment that places the entry on its day. */
   at: number;
-  /** Open items: when the 30h timer runs out. */
+  /** Open items: when the timer runs out. */
   expiresAt?: number;
   /** Recurring entries: the cron expression. */
   cron?: string;
@@ -75,12 +75,14 @@ function expiredDoneAt(e: ExpiredItem): number {
 
 /**
  * Every entry falling on a day in [from, to) (local midnights), keyed by
- * YYYY-MM-DD and sorted by kind then time.
+ * YYYY-MM-DD and sorted by kind then time. With a `filter`, only the
+ * entries for matching tasks.
  */
-export function calendarEntries(state: State, from: number, to: number, now: number): Map<string, CalendarEntry[]> {
+export function calendarEntries(state: State, from: number, to: number, now: number, filter?: TaskFilter): Map<string, CalendarEntry[]> {
   const map = new Map<string, CalendarEntry[]>();
   const put = (e: CalendarEntry) => {
     if (e.at < from || e.at >= to) return;
+    if (filter && !matchesTask(e.text, filter)) return;
     const key = localDateKey(e.at);
     const list = map.get(key);
     if (list) list.push(e);
@@ -101,7 +103,7 @@ export function calendarEntries(state: State, from: number, to: number, now: num
   // (a run at exactly now has already been added to the list by sweep).
   const start = Math.max(from - 1, now);
   for (const s of state.schedules) {
-    if (!s.enabled || start >= to) continue;
+    if (!s.enabled || start >= to || (filter && !matchesTask(s.text, filter))) continue;
     let spec;
     try {
       spec = parseCron(s.cron);
@@ -122,4 +124,60 @@ export function calendarEntries(state: State, from: number, to: number, now: num
     list.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.at - b.at);
   }
   return map;
+}
+
+// ---------------------------------------------------------------------------
+// Filtering by task
+// ---------------------------------------------------------------------------
+
+export interface TaskFilter {
+  query: string;
+  /** True when a task was picked from the list: match its whole name, not a part of it. */
+  exact: boolean;
+}
+
+function norm(text: string): string {
+  return text.trim().toLowerCase();
+}
+
+export function matchesTask(text: string, filter: TaskFilter): boolean {
+  const q = norm(filter.query);
+  if (!q) return true;
+  return filter.exact ? norm(text) === q : norm(text).includes(q);
+}
+
+export interface TaskOption {
+  text: string;
+  /** Comes from a scheduled (recurring) task. */
+  scheduled: boolean;
+}
+
+/**
+ * Every distinct task name the calendar can show, for the filter picklist:
+ * scheduled tasks first (paused ones too, for their history), then the rest
+ * alphabetically. Names differing only by case or outer spaces are one task.
+ */
+export function taskOptions(state: State): TaskOption[] {
+  const seen = new Set<string>();
+  const take = (texts: string[], scheduled: boolean): TaskOption[] => {
+    const out: TaskOption[] = [];
+    for (const raw of texts) {
+      const text = raw.trim();
+      const key = norm(text);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ text, scheduled });
+    }
+    return out;
+  };
+  const scheduled = take(
+    state.schedules.map((s) => s.text),
+    true,
+  );
+  const rest = take(
+    [...state.items, ...state.planned, ...state.expired].map((x) => x.text),
+    false,
+  );
+  rest.sort((a, b) => a.text.localeCompare(b.text, undefined, { sensitivity: 'base' }));
+  return [...scheduled, ...rest];
 }
