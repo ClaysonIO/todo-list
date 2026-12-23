@@ -1,7 +1,9 @@
 import { cronError, describeCron, nextOccurrence, parseCron } from '../cron';
 import { MAX_TTL_HOURS, MIN_TTL_HOURS } from '../store';
 import type { Schedule, State, Theme } from '../types';
+import type { Sync } from '../sync';
 import { clear, confirmDelete, formatDateTime, h, ICON_X, svg } from './dom';
+import { renderSync } from './sync';
 
 export interface SettingsActions {
   setTheme(theme: Theme): void;
@@ -15,6 +17,7 @@ export interface SettingsActions {
   importCsv(file: File): void;
   setFocusOnLaunch(on: boolean): void;
   focusOnLaunch(): boolean;
+  sync: Sync;
 }
 
 const PRESETS: Array<[string, string]> = [
@@ -192,6 +195,10 @@ export function renderSettings(root: HTMLElement, state: State, actions: Setting
   form.append(h('div', { class: 'field' }, h('label', {}, 'Task text'), textInput), cron.el, h('div', { class: 'btn-row' }, submit));
   root.append(form);
 
+  // ---- GitHub sync ----
+  root.append(h('h2', {}, 'GitHub sync'));
+  root.append(renderSync(actions.sync, () => renderSettings(root, state, actions)));
+
   // ---- Data ----
   const fileInput = h('input', { type: 'file', accept: '.csv,text/csv,text/comma-separated-values,text/plain', hidden: true }) as HTMLInputElement;
   fileInput.addEventListener('change', () => {
@@ -208,7 +215,7 @@ export function renderSettings(root: HTMLElement, state: State, actions: Setting
       h(
         'div',
         { class: 'row-setting' },
-        h('div', { class: 'lbl' }, 'Export to CSV', h('small', {}, `${state.items.length} active · ${state.expired.length} expired. Everything is stored on this device only.`)),
+        h('div', { class: 'lbl' }, 'Export to CSV', h('small', {}, `${state.items.length} active · ${state.expired.length} expired. ${actions.sync.getConfig() ? 'Stored on this device and in your GitHub repository.' : 'Everything is stored on this device only.'}`)),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => actions.exportCsv() }, 'Export'),
       ),
       h(

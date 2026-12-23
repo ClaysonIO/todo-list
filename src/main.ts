@@ -22,6 +22,7 @@ import {
   ttlMs,
   updateSchedule,
 } from './store';
+import { Sync } from './sync';
 import type { Theme } from './types';
 import { renderCalendar, type CalendarActions } from './ui/calendar';
 import { formatDateTime, toast } from './ui/dom';
@@ -50,8 +51,19 @@ type Route = keyof typeof pages;
 
 mountList($<HTMLUListElement>('#list'), $<HTMLElement>('#empty'));
 
+// GitHub sync (off unless set up in Settings). Constructing it only reads its
+// settings; nothing touches the network until deferredInit starts it.
+const sync = new Sync(state, () => {
+  save(state);
+  rerenderList();
+  const route = currentRoute();
+  // Leave a page alone while someone is typing into it.
+  if (route !== 'todo' && !pages[route].contains(document.activeElement)) showRoute(false);
+});
+
 function persist(): void {
   save(state);
+  sync.changed();
 }
 
 function rerenderList(): void {
@@ -71,6 +83,7 @@ const listActions: ListActions = {
   },
   remove(id) {
     if (deleteItem(state, id)) {
+      sync.deleted(id);
       persist();
       rerenderList();
     }
@@ -110,7 +123,7 @@ function currentRoute(): Route {
   return hash === 'calendar' || hash === 'expired' || hash === 'settings' ? hash : 'todo';
 }
 
-function showRoute(): void {
+function showRoute(navigated: boolean | Event = true): void {
   const route = currentRoute();
   for (const [name, el] of Object.entries(pages)) el.hidden = name !== route;
   for (const a of document.querySelectorAll<HTMLAnchorElement>('.nav a')) a.classList.toggle('active', a.dataset.route === route);
@@ -129,7 +142,7 @@ function showRoute(): void {
   } else {
     tick();
   }
-  window.scrollTo(0, 0);
+  if (navigated !== false) window.scrollTo(0, 0);
 }
 
 const calendarActions: CalendarActions = {
@@ -143,7 +156,10 @@ const calendarActions: CalendarActions = {
     toast(day <= now ? 'Added to today' : 'Planned');
   },
   deletePlanned(id) {
-    if (deletePlanned(state, id)) persist();
+    if (deletePlanned(state, id)) {
+      sync.deleted(id);
+      persist();
+    }
   },
 };
 
@@ -192,6 +208,7 @@ const settingsActions: SettingsActions = {
   },
   deleteSchedule(id) {
     deleteSchedule(state, id);
+    sync.deleted(id);
     persist();
   },
   exportCsv() {
@@ -215,6 +232,7 @@ const settingsActions: SettingsActions = {
       })
       .catch((e: unknown) => toast(`Import failed: ${e instanceof Error ? e.message : String(e)}`));
   },
+  sync,
   setFocusOnLaunch(on) {
     try {
       localStorage.setItem(FOCUS_KEY, on ? '1' : '0');
@@ -270,6 +288,8 @@ function deferredInit(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') tick();
   });
+
+  sync.start();
 
   if (settingsActions.focusOnLaunch()) $<HTMLInputElement>('#add-input').focus();
 

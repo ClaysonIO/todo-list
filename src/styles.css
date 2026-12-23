@@ -891,3 +891,23 @@ h2 {
   justify-content: flex-end;
   padding: 16px;
 }
+
+/* GitHub sync */
+.sync-code {
+  font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.12em;
+  text-align: center;
+  padding: 12px;
+  user-select: all;
+}
+a.btn {
+  text-decoration: none;
+  display: inline-block;
+}
+.lbl small.err {
+  color: var(--danger);
+}
+#page-settings .row-setting .btn {
+  white-space: nowrap;
+  flex: none;
+}

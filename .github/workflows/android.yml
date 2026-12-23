@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Client id of the GitHub App used for "Sign in with GitHub" in the app's
+# sync settings. Without it the app offers a personal access token only.
+env:
+  VITE_GITHUB_CLIENT_ID: ${{ vars.GH_CLIENT_ID }}
+
 jobs:
   web:
     name: Test and build web bundle

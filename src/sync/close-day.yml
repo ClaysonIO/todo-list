@@ -1,0 +1,59 @@
+# Quick Todo: squash each finished day's branch into the base branch.
+#
+# The app commits a day's changes to a branch named todo/YYYY-MM-DD. Once
+# that day is over (1:00 am in TODO_TZ) this workflow opens one pull request
+# for the branch, squash-merges it and deletes the branch, so the base branch
+# gains a single commit per day. The app does the same when it is next
+# opened; this workflow covers the days it is not.
+#
+# Needs: Settings -> Actions -> General -> Workflow permissions ->
+# "Allow GitHub Actions to create and approve pull requests", and squash
+# merging allowed for the repository.
+name: Close todo day
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: close-todo-day
+  cancel-in-progress: false
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TODO_TZ: __TIMEZONE__
+      BASE: __BASE__
+      PREFIX: todo/
+    steps:
+      - name: Squash finished days
+        run: |
+          # The todo day changes at 1:00 am, so the current day is the date one hour ago.
+          today=$(TZ="$TODO_TZ" date -d '1 hour ago' +%F)
+          status=0
+          gh api "repos/$GH_REPO/git/matching-refs/heads/$PREFIX" --jq '.[].ref' | sed 's#^refs/heads/##' | while read -r branch; do
+            day=${branch#"$PREFIX"}
+            [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
+            [[ $day < $today ]] || continue
+            if [ "$(gh api "repos/$GH_REPO/compare/$BASE...$branch" --jq '.files | length')" = 0 ]; then
+              gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$branch"
+              continue
+            fi
+            pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number')
+            if [ -z "$pr" ]; then
+              gh pr create --head "$branch" --base "$BASE" --title "Todo $day" \
+                --body "Everything that changed on the todo list on $day, squashed into one commit."
+              pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number')
+            fi
+            # A conflict with the base branch is left for the app, which merges task by task.
+            gh pr merge "$pr" --squash --delete-branch --subject "Todo $day" --body "" \
+              || echo "::warning::Could not merge $branch yet. The app resolves it the next time it syncs."
+          done

@@ -12,7 +12,8 @@ export const STORAGE_KEY = 'quicktodo.v1';
 export const THEME_KEY = 'quicktodo.theme';
 
 export function uid(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  // Short ids keep the markdown lines written by GitHub sync readable.
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
@@ -192,10 +193,24 @@ function expire(state: State, item: Item, at: number, reason: ExpiryReason): voi
     text: item.text,
     createdAt: item.createdAt,
     expiredAt: at,
+    expiresAt: item.expiresAt,
     done: item.done,
     doneAt: item.doneAt,
     reason,
   });
+}
+
+/** Id of the item a schedule adds for the run at `fired`. */
+export function scheduledItemId(scheduleId: string, fired: number): string {
+  return `${scheduleId.slice(0, 8)}-${Math.floor(fired / 60_000).toString(36)}`;
+}
+
+/** First 01:00 local time strictly after `ts`. */
+export function nextNightlyBoundary(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(NIGHTLY_HOUR, 0, 0, 0);
+  if (d.getTime() <= ts) d.setDate(d.getDate() + 1);
+  return d.getTime();
 }
 
 export interface SweepResult {
@@ -253,7 +268,8 @@ export function sweep(state: State, now: number): SweepResult {
     const fired = lastFiredBetween(spec, schedule.checkedAt, now);
     if (fired !== null) {
       state.items.unshift({
-        id: uid(),
+        // Derived from the run, so two synced devices firing the same run add one item, not two.
+        id: scheduledItemId(schedule.id, fired),
         text: schedule.text,
         createdAt: fired,
         expiresAt: now + ttlMs(state),
