@@ -182,10 +182,10 @@ Each task is one checkbox line in [Obsidian Tasks](https://publish.obsidian.md/t
 style, with a time added to each date and the due or closing date last:
 
 ```markdown
-- [ ] Buy milk 🆔 1f0c9a2b77de ➕ 2026-12-23 08:02 📅 2026-12-24 08:02
-- [x] Call the bank 🆔 9d2e41c0aa31 ➕ 2026-12-23 09:10 📅 2026-12-24 09:10 ✅ 2026-12-23 14:30
-- [-] Water plants 🆔 77aa01bc23ef ➕ 2026-12-22 07:00 ❌ 2026-12-23 07:00
-- [ ] Renew passport 🆔 c41b8e0d5f6a ⏳ 2026-12-30
+- [ ] Buy milk 🆔 k3f9x2 ➕ 2026-12-23 08:02 📅 2026-12-24 08:02
+- [x] Call the bank 🆔 q7m2ad ➕ 2026-12-23 09:10 📅 2026-12-24 09:10 ✅ 2026-12-23 14:30
+- [-] Water plants 🆔 b81tzc ➕ 2026-12-22 07:00 ❌ 2026-12-23 07:00
+- [ ] Renew passport 🆔 w0e5hn ⏳ 2026-12-30
 ```
 
 | Marker | Meaning |
@@ -201,7 +201,7 @@ Times are local, to the minute. `config.md` holds `ttlHours` in its front
 matter and one line per scheduled task, where a ticked box means it is on:
 
 ```markdown
-- [x] Take out the bins 🔁 0 9 * * 1 🆔 5b1e0c44a9d2
+- [x] Take out the bins 🔁 0 9 * * 1 🆔 d4r8vj
 ```
 
 The files can be edited by hand. Type `- [ ] Call mum` into a day file and the

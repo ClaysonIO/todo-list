@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TTL_MS,
   addItem,
   addSchedule,
+  scheduledItemId,
+  setIdGuard,
+  uid,
   deleteItem,
   deserialize,
   editItem,
@@ -287,5 +290,26 @@ describe('item lifetime', () => {
     expect(setItemHoursLeft(s, a.id, NaN, now)).toBe(false);
     expect(setItemHoursLeft(s, 'nope', 5, now)).toBe(false);
     expect(a.expiresAt).toBe(now + 3.5 * H);
+  });
+});
+
+describe('ids', () => {
+  it('are six characters of 0-9a-z', () => {
+    for (let i = 0; i < 200; i++) expect(uid()).toMatch(/^[0-9a-z]{6}$/);
+    expect(scheduledItemId('d4r8vj', Date.UTC(2026, 11, 23, 9))).toMatch(/^[0-9a-z]{6}$/);
+    expect(scheduledItemId('d4r8vj', Date.UTC(2026, 11, 23, 9))).toBe(scheduledItemId('d4r8vj', Date.UTC(2026, 11, 23, 9, 0, 30)));
+    expect(scheduledItemId('d4r8vj', Date.UTC(2026, 11, 23, 9))).not.toBe(scheduledItemId('d4r8vj', Date.UTC(2026, 11, 24, 9)));
+  });
+  it('never repeat one already in use', () => {
+    const taken = new Set<string>();
+    setIdGuard((id) => taken.has(id));
+    const first = vi.spyOn(crypto, 'getRandomValues');
+    // Force the first two draws to the same value: the second id must be redrawn.
+    first.mockImplementationOnce((a) => ((a as Uint32Array).fill(7), a)).mockImplementationOnce((a) => ((a as Uint32Array).fill(7), a));
+    const a = uid();
+    taken.add(a);
+    expect(uid()).not.toBe(a);
+    first.mockRestore();
+    setIdGuard(() => false);
   });
 });

@@ -9,7 +9,7 @@
  * whichever gets there first. So the base branch gains one commit per day.
  */
 
-import { lastNightlyBoundary, localDateKey, sweep, uid } from '../store';
+import { lastNightlyBoundary, localDateKey, setIdGuard, sweep, uid } from '../store';
 import type { State } from '../types';
 import { ApiError, blobSha, type GitHub, type TreeChange } from './github';
 import { BRANCH_PREFIX, META_KEY, forgetDeleted, loadDeleted, type KeyValue } from './local';
@@ -80,6 +80,8 @@ export class Engine {
     this.now = d.now ?? Date.now;
     this.wait = d.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.meta = this.loadMeta();
+    // New ids must not repeat one the repository already uses.
+    setIdGuard((id) => id in this.meta.records);
   }
 
   private loadMeta(): Meta {
@@ -208,7 +210,7 @@ export class Engine {
       const changed = [...folder.files].filter(([name, sha]) => sha !== meta.files[name] && wanted(name));
       const fetched = await Promise.all(changed.map(async ([name, sha]) => [name, sha, await gh.blob(sha)] as const));
       for (const [name, sha, raw] of fetched) {
-        const text = adoptIds(name, raw, uid);
+        const text = adoptIds(name, raw, () => uid(state));
         texts.set(name, text);
         shas[name] = sha;
         for (const [id, r] of remote) if (r.file === name) remote.delete(id);
@@ -327,7 +329,7 @@ export class Engine {
       names.map(async (name) => {
         const t = theirs.files.get(name);
         const a = ancestor.files.get(name);
-        const text = t ? adoptIds(name, await gh.blob(t), uid) : '';
+        const text = t ? adoptIds(name, await gh.blob(t), () => uid(state)) : '';
         theirText.set(name, text);
         for (const [id, line] of parseFile(name, text)) remote.set(id, { file: name, line });
         if (a) for (const [id, line] of parseFile(name, await gh.blob(a))) base.set(id, { file: name, line });
