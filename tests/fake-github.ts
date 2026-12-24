@@ -22,11 +22,14 @@ export class FakeGitHub {
   trees = new Map<string, TreeObj>();
   commits = new Map<string, Commit>();
   refs = new Map<string, string>();
-  pulls: Array<{ number: number; head: string; base: string; state: 'open' | 'closed'; title: string }> = [];
+  pulls: Array<{ number: number; head: string; base: string; state: 'open' | 'closed'; title: string; merged?: boolean }> = [];
   /** Every request made, as "METHOD path". */
   calls: string[] = [];
   /** Make the next n squash attempts report "not mergeable yet". */
   squashNotReady = 0;
+  /** The repository forbids squash merging (or requires a review): every squash is refused. */
+  squashForbidden = false;
+  isPrivate = true;
 
   constructor(readonly repo = 'me/notes') {
     this.refs.set('main', this.commit(this.build(new Map()), [], 'init'));
@@ -148,7 +151,7 @@ export class FakeGitHub {
     let m: RegExpExecArray | null;
 
     if (path === '/user') return json({ login: 'me' });
-    if (path === '/') return json({ default_branch: 'main', permissions: { push: true } });
+    if (path === '/') return json({ default_branch: 'main', private: this.isPrivate, allow_squash_merge: !this.squashForbidden, permissions: { push: true } });
     if ((m = /^\/git\/matching-refs\/heads\/(.*)$/.exec(path))) {
       const prefix = m[1]!;
       if (prefix.endsWith('/')) return json({ message: 'Request path could not be canonicalized.' }, 400);
@@ -227,7 +230,8 @@ export class FakeGitHub {
     }
     if (path === '/pulls' && method === 'GET') {
       const head = u.searchParams.get('head')!.split(':')[1];
-      return json(this.pulls.filter((p) => p.state === 'open' && p.head === head && p.base === u.searchParams.get('base')));
+      const state = u.searchParams.get('state');
+      return json(this.pulls.filter((p) => p.state === state && p.head === head && p.base === u.searchParams.get('base')).map((p) => ({ ...p, merged_at: p.merged ? 'then' : null })));
     }
     if (path === '/pulls' && method === 'POST') {
       const pull = { number: this.pulls.length + 1, head: body.head as string, base: body.base as string, state: 'open' as const, title: body.title as string };
@@ -238,6 +242,8 @@ export class FakeGitHub {
       const pull = this.pulls[Number(m[1]) - 1]!;
       const base = this.refs.get(pull.base)!;
       const head = this.refs.get(pull.head)!;
+      if (this.squashForbidden) return json({ message: 'Squash merges are not allowed on this repository.' }, 405);
+      if (body.sha !== head) return json({ message: 'Head branch was modified. Review and try the merge again.' }, 409);
       if (this.squashNotReady > 0) {
         this.squashNotReady--;
         return json({ message: 'Pull Request is not mergeable' }, 405);
@@ -246,6 +252,7 @@ export class FakeGitHub {
       if (!files) return json({ message: 'Pull Request is not mergeable' }, 405);
       this.refs.set(pull.base, this.commit(this.build(files), [base], body.commit_title));
       pull.state = 'closed';
+      pull.merged = true;
       return json({ merged: true });
     }
     throw new Error(`fake GitHub: unhandled ${method} ${path}`);

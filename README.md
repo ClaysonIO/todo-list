@@ -21,7 +21,7 @@ screen as fast as possible after tapping the icon.**
 
 | Decision | Effect on cold start |
 | --- | --- |
-| No framework: vanilla TypeScript with a few DOM helpers | Nothing to boot before rendering. The whole app is about 115 KB of HTML in one file. |
+| No framework: vanilla TypeScript with a few DOM helpers | Nothing to boot before rendering. The whole app is about 125 KB of HTML in one file. |
 | `vite-plugin-singlefile` inlines JS and CSS into `index.html` | The WebView makes one asset request instead of three. |
 | State lives in `localStorage` and is read synchronously | No async storage round trip before first paint. |
 | Expiry, scheduling and the first render run before anything else in `src/main.ts` | The list is painted first. The add form, router, timers and Capacitor plugins are wired in `requestIdleCallback` afterwards. |
@@ -39,6 +39,7 @@ src/store.ts            State, persistence, expiry sweep, schedules (pure functi
 src/cron.ts             5-field cron parser and next-occurrence search
 src/csv.ts              CSV export
 src/sync/markdown.ts    The markdown format: task lines, day files, config.md
+src/sync/zone.ts        Dates in the repository's fixed time zone
 src/sync/records.ts     State <-> markdown records and the three-way merge
 src/sync/engine.ts      Sync run: day branches, pull, push, squash, conflicts
 src/sync/github.ts      GitHub REST client
@@ -197,18 +198,39 @@ style, with a time added to each date and the due or closing date last:
 | ❌ | When it timed out unchecked (shown as `[-]`). |
 | ⏳ | Planned for that day; it joins the list when the day starts. |
 
-Times are local, to the minute. `config.md` holds `ttlHours` in its front
-matter and one line per scheduled task, where a ticked box means it is on:
+Times are to the minute, in the time zone named in `config.md`. The first
+device to sync writes its own zone there, and every device then reads and
+writes the files in that zone wherever it is, so the same moment is always the
+same text. (⏳ is a calendar date and means that date on every device.)
+
+`config.md` holds `ttlHours` and `timezone` in its front matter and one line
+per scheduled task. A ticked box means it is on, and the ✅ stamp is its last
+run, which stops a device that was away from adding that run's task again:
 
 ```markdown
-- [x] Take out the bins 🔁 0 9 * * 1 🆔 d4r8vj
+- [x] Take out the bins 🔁 0 9 * * 1 🆔 d4r8vj ✅ 2026-12-21 09:00
 ```
 
-The files can be edited by hand. Type `- [ ] Call mum` into a day file and the
-next sync gives it an id and a timer; tick a box and the app checks the task.
-Lines that are not tasks (headings, notes, indented sub-items) are never
-touched, so a day file can double as a daily note. The theme and the
-"open keyboard on launch" switch stay on the device.
+The theme and the "open keyboard on launch" switch stay on the device.
+
+### Editing the files by hand
+
+- Type `- [ ] Call mum` into the day file for **yesterday, today or a later
+  day** and the next sync gives it an id and a timer (a later day makes it a
+  planned task). Add `📅 2026-12-24` to choose when it runs out; a date
+  without a time means the end of that day.
+- Tick a box and the app checks the task. Obsidian's `✅ 2026-12-23` is
+  understood.
+- Checkboxes without a 🆔 in **older** day files are left alone. So are all
+  lines that are not top-level checkboxes: headings, notes, indented
+  sub-items. A day file can double as a daily note, and pointing sync at a
+  folder of existing notes does not turn old checkboxes into tasks.
+- Anything typed on a task's line that is not one of the markers, such as a
+  `#tag` after them, becomes part of the task's text and is written before
+  the 🆔 from then on.
+- A line copied together with its 🆔 becomes a second task with an id of its
+  own. A line moved to another file stays where you put it.
+- Line endings and blank lines at the end of a file are kept as they are.
 
 ### One branch and one commit per day
 
@@ -221,14 +243,24 @@ touched, so a day file can double as a daily note. The theme and the
 - When the day is over its branch is squashed into the default branch through
   one pull request titled `Todo YYYY-MM-DD`, and deleted. The default branch
   therefore gains one commit per day.
-- The squash is done by the **close-day workflow** in the data repository
-  (hourly), or by the app the next time it syncs, whichever comes first.
-  Install the workflow from Settings → GitHub sync → Close-day workflow, or
-  copy [`src/sync/close-day.yml`](src/sync/close-day.yml) to
+- The squash is done by the **close-day workflow** in the data repository, or
+  by the app the next time it syncs, whichever comes first. Install the
+  workflow from Settings → GitHub sync → Close-day workflow: it runs at twenty
+  past 1, 2, 3 and 4 am in the repository's time zone (four short runs a day).
+  Or copy [`src/sync/close-day.yml`](src/sync/close-day.yml) to
   `.github/workflows/todo-close-day.yml` and fill in `TODO_TZ` (for example
-  `Europe/London`) and `BASE`. The repository needs squash merging allowed and
-  **Settings → Actions → General → Allow GitHub Actions to create and approve
-  pull requests** switched on.
+  `Europe/London`), `BASE` and the cron line. The repository needs squash
+  merging allowed (the app checks this when you connect) and **Settings →
+  Actions → General → Allow GitHub Actions to create and approve pull
+  requests** switched on.
+- If GitHub refuses the squash (a required review or check, say), the app
+  shows why under Settings → GitHub sync and keeps syncing on the unmerged
+  branch, so nothing is held up; the days are squashed once the repository
+  allows it. The workflow leaves a conflict to the app, and fails visibly if a
+  branch is still unmerged after three days.
+- A branch is only squashed at the commit that was checked, and only deleted
+  if nothing was pushed to it since. If a day's branch is deleted without
+  being merged, the next device to sync puts back what it held.
 - Edits made directly on the default branch during the day (for example from
   Obsidian) are merged into the day's branch at the next sync. If they touch
   the same file the app has changed, it merges task by task and keeps your
@@ -243,8 +275,7 @@ copied between files, so a task has exactly one line and one history. The
 consequence is that a day's pull request can touch an earlier day's file (to
 tick or close a task created then). A planned task lives in the file of the
 day it is planned for. The rule is one function, `homeFile` in
-`src/sync/records.ts`, and a line moved to another file by hand stays where
-you put it.
+`src/sync/records.ts`.
 
 ### Signing in
 
@@ -270,17 +301,31 @@ The browser preview cannot sign in this way, because GitHub's sign-in
 endpoints refuse requests from web pages; use a token there.
 
 The token is kept in the app's private storage on the device and sent only to
-GitHub.
+GitHub. To replace a token, disconnect and connect again: disconnecting
+forgets the token only, and reconnecting to the same repository carries on
+from the last sync without losing changes made in between. Connecting shows a
+warning if the repository is public.
 
 ### How conflicts are settled
 
 Sync compares three things per task: this device, the repository, and what
-both held after the last sync. A task changed on one side is taken from that
-side. Changed on both, this device wins, unless the other side checked or
-closed a task that is still open here. Deleting a task in the app removes its
-line; clearing or trimming history on the device does not. Day files older
-than 90 days are only read when this device has something to write to them.
-The order of the list is per device.
+both held after the last sync.
+
+- Only what you did counts as an edit on a device: checking, renaming,
+  renewing, adding, deleting. What the app works out by itself (a timer
+  running out, a scheduled task being added, a planned task joining the list)
+  never overrides an edit made elsewhere. A phone that was off for a day
+  cannot mark as missed a task you checked on another device.
+- A task edited on one side is taken from that side. Edited on both, this
+  device wins, unless the other side checked a task that is still open here.
+- Deleting a task in the app removes its line; clearing or trimming history
+  on the device does not.
+- A sync that fails half way is safe to repeat: what was already taken from
+  the repository is remembered, and hand-written lines get the same id every
+  time they are read.
+- Day files older than 90 days are only read when this device has something
+  to write to them, and are never replaced unread.
+- The order of the list is per device.
 
 ## Behaviour details
 

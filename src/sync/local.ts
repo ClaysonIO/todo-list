@@ -17,6 +17,8 @@ export interface SyncConfig {
   tokenExpiresAt?: number;
   /** GitHub login, for display. */
   user: string;
+  /** The repository can be read by anyone. */
+  isPublic?: boolean;
 }
 
 export interface KeyValue {
@@ -28,6 +30,7 @@ export interface KeyValue {
 export const CONFIG_KEY = 'quicktodo.sync.config';
 export const META_KEY = 'quicktodo.sync.meta';
 export const DELETED_KEY = 'quicktodo.sync.deleted';
+export const TOUCHED_KEY = 'quicktodo.sync.touched';
 
 /** Day branches are named `todo/YYYY-MM-DD`. */
 export const BRANCH_PREFIX = 'todo/';
@@ -52,14 +55,18 @@ export function loadConfig(kv: KeyValue | null = storage()): SyncConfig | null {
 export function saveConfig(config: SyncConfig | null, kv: KeyValue | null = storage()): void {
   try {
     if (config) kv?.setItem(CONFIG_KEY, JSON.stringify(config));
-    else {
-      kv?.removeItem(CONFIG_KEY);
-      kv?.removeItem(META_KEY);
-      kv?.removeItem(DELETED_KEY);
-    }
+    // Disconnecting forgets the token only. What was last synced, and what changed
+    // since, is kept so that reconnecting to the same repository carries on
+    // where it left off instead of treating the repository as newer.
+    else kv?.removeItem(CONFIG_KEY);
   } catch {
     /* ignore */
   }
+}
+
+/** True once sync has been set up on this device, connected right now or not. */
+function tracking(kv: KeyValue | null): kv is KeyValue {
+  return !!kv && (kv.getItem(CONFIG_KEY) !== null || kv.getItem(META_KEY) !== null);
 }
 
 export function loadDeleted(kv: KeyValue | null = storage()): string[] {
@@ -77,7 +84,7 @@ export function loadDeleted(kv: KeyValue | null = storage()): string[] {
  * also drops records when it is cleared or trimmed, and those must stay.
  */
 export function noteDeleted(id: string, kv: KeyValue | null = storage()): void {
-  if (!kv?.getItem(CONFIG_KEY)) return;
+  if (!tracking(kv)) return;
   try {
     kv.setItem(DELETED_KEY, JSON.stringify([...new Set([...loadDeleted(kv), id])]));
   } catch {
@@ -90,6 +97,55 @@ export function forgetDeleted(ids: string[], kv: KeyValue | null = storage()): v
   const gone = new Set(ids);
   try {
     kv?.setItem(DELETED_KEY, JSON.stringify(loadDeleted(kv).filter((id) => !gone.has(id))));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Records the user changed here since they were last pushed: id -> a number
+ * that grows with every change. A sync treats only these as edits made on
+ * this device. Everything else that differs (a timer that ran out, a
+ * scheduled task that was added) is derived, and gives way to a real edit
+ * made elsewhere.
+ */
+export function loadTouched(kv: KeyValue | null = storage()): Map<string, number> {
+  try {
+    const o = JSON.parse(kv?.getItem(TOUCHED_KEY) ?? '{}') as Record<string, number>;
+    return new Map(Object.entries(o).filter(([, n]) => typeof n === 'number'));
+  } catch {
+    return new Map();
+  }
+}
+
+export function noteTouched(ids: string[], kv: KeyValue | null = storage()): void {
+  if (!ids.length || !tracking(kv)) return;
+  try {
+    const touched = loadTouched(kv);
+    let next = Math.max(0, ...touched.values()) + 1;
+    for (const id of ids) touched.set(id, next++);
+    kv.setItem(TOUCHED_KEY, JSON.stringify(Object.fromEntries(touched)));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Forget the changes in `pushed`, unless a record was changed again since that snapshot was taken. */
+export function forgetTouched(pushed: Map<string, number>, kv: KeyValue | null = storage()): void {
+  if (!pushed.size) return;
+  try {
+    const touched = loadTouched(kv);
+    for (const [id, n] of pushed) if (touched.get(id) === n) touched.delete(id);
+    kv?.setItem(TOUCHED_KEY, JSON.stringify(Object.fromEntries(touched)));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function forgetAll(kv: KeyValue | null = storage()): void {
+  try {
+    kv?.removeItem(DELETED_KEY);
+    kv?.removeItem(TOUCHED_KEY);
   } catch {
     /* ignore */
   }

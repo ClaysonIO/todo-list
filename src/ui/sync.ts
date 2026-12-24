@@ -10,7 +10,7 @@ const draft = { repo: '', folder: 'todo', token: '' };
 function statusText(s: SyncStatus): string {
   if (s.phase === 'syncing') return 'Syncing…';
   if (s.phase === 'error') return s.error ?? 'Sync failed';
-  if (s.at) return `Synced ${formatTime(s.at)}${s.branch ? ` · branch ${s.branch}` : ''}`;
+  if (s.at) return `Synced ${formatTime(s.at)}${s.branch ? ` · branch ${s.branch}` : ''}${s.warning ? `. ${s.warning}` : ''}`;
   return 'Not synced yet';
 }
 
@@ -22,7 +22,7 @@ export function renderSync(sync: Sync, rerender: () => void): HTMLElement {
     const status = h('small', {});
     const show = (s: SyncStatus) => {
       status.textContent = statusText(s);
-      status.classList.toggle('err', s.phase === 'error');
+      status.classList.toggle('err', s.phase === 'error' || (s.phase === 'idle' && !!s.warning));
     };
     show(sync.status());
     sync.onStatus(show);
@@ -45,6 +45,9 @@ export function renderSync(sync: Sync, rerender: () => void): HTMLElement {
       );
     card.append(
       h('div', { class: 'row-setting' }, h('div', { class: 'lbl' }, `${config.repo}${config.folder ? ` / ${config.folder}` : ''}`, status), act('Sync now', () => sync.syncNow(), '')),
+      ...(config.isPublic
+        ? [h('div', { class: 'row-setting' }, h('div', { class: 'lbl' }, 'This repository is public', h('small', { class: 'err' }, 'Anyone on the internet can read your todo list there. Make the repository private on GitHub unless that is what you want.')))]
+        : []),
       h(
         'div',
         { class: 'row-setting' },
@@ -73,6 +76,9 @@ export function renderSync(sync: Sync, rerender: () => void): HTMLElement {
   }
 
   sync.onStatus(null);
+  // After a disconnect, offer the same repository again: reconnecting is how a token is replaced.
+  const last = sync.lastConfig();
+  if (last && !draft.repo) Object.assign(draft, { repo: last.repo, folder: last.folder });
   if (prompt) {
     const { code, url } = prompt;
     card.append(

@@ -13,7 +13,10 @@ name: Close todo day
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    # In UTC. The app sets this to twenty past 1, 2, 3 and 4 am in TODO_TZ
+    # when it installs the file; hourly also works, at the cost of more
+    # Actions minutes.
+    - cron: '20 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -35,25 +38,47 @@ jobs:
       PREFIX: todo/
     steps:
       - name: Squash finished days
+        shell: bash
         run: |
+          set -uo pipefail
           # The todo day changes at 1:00 am, so the current day is the date one hour ago.
           today=$(TZ="$TODO_TZ" date -d '1 hour ago' +%F)
-          status=0
-          gh api "repos/$GH_REPO/git/matching-refs/heads/$PREFIX" --jq '.[].ref' | sed 's#^refs/heads/##' | while read -r branch; do
+          # A branch this old that still cannot be merged needs a person to look.
+          overdue=$(TZ="$TODO_TZ" date -d '3 days ago' +%F)
+          failed=0
+          branches=$(gh api "repos/$GH_REPO/git/matching-refs/heads/${PREFIX%/}" --paginate --jq '.[].ref') || exit 1
+          while read -r ref; do
+            branch=${ref#refs/heads/}
             day=${branch#"$PREFIX"}
-            [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
+            [[ $branch == "$PREFIX"* && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
             [[ $day < $today ]] || continue
-            if [ "$(gh api "repos/$GH_REPO/compare/$BASE...$branch" --jq '.files | length')" = 0 ]; then
-              gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$branch"
+            head=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha) || continue
+            changed=$(gh api "repos/$GH_REPO/compare/$BASE...$branch" --jq '.files | length') || { failed=1; continue; }
+            if [ "$changed" = 0 ]; then
+              gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$branch" || true
               continue
             fi
-            pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number')
+            pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty') || pr=
             if [ -z "$pr" ]; then
               gh pr create --head "$branch" --base "$BASE" --title "Todo $day" \
-                --body "Everything that changed on the todo list on $day, squashed into one commit."
-              pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number')
+                --body "Everything that changed on the todo list on $day, squashed into one commit." || true
+              pr=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty') || pr=
             fi
-            # A conflict with the base branch is left for the app, which merges task by task.
-            gh pr merge "$pr" --squash --delete-branch --subject "Todo $day" --body "" \
-              || echo "::warning::Could not merge $branch yet. The app resolves it the next time it syncs."
-          done
+            if [ -z "$pr" ]; then
+              echo "::error::Could not open a pull request for $branch. Is \"Allow GitHub Actions to create and approve pull requests\" switched on?"
+              failed=1
+              continue
+            fi
+            # --match-head-commit: never squash without a commit the app pushed a moment ago.
+            if gh pr merge "$pr" --squash --delete-branch --match-head-commit "$head" --subject "Todo $day" --body ""; then
+              continue
+            fi
+            # Usually a conflict with the base branch, which the app settles task by task when it next syncs.
+            if [[ $day < $overdue ]]; then
+              echo "::error::$branch has been waiting since $day and still cannot be merged. Open its pull request (#$pr)."
+              failed=1
+            else
+              echo "::warning::Could not merge $branch yet. The app resolves it the next time it syncs."
+            fi
+          done <<< "$branches"
+          exit "$failed"

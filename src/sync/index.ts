@@ -5,7 +5,7 @@
 import type { State } from '../types';
 import type { Engine } from './engine';
 import type { GitHub } from './github';
-import { BRANCH_PREFIX, loadConfig, noteDeleted, saveConfig, type SyncConfig } from './local';
+import { BRANCH_PREFIX, loadConfig, noteDeleted, noteTouched, saveConfig, type SyncConfig } from './local';
 
 export type { SyncConfig };
 
@@ -15,6 +15,8 @@ export interface SyncStatus {
   at?: number;
   branch?: string;
   error?: string;
+  /** The sync went through, but something needs attention. */
+  warning?: string;
 }
 
 /** Wait this long after a change before pushing, so a burst of edits is one commit. */
@@ -48,6 +50,11 @@ export class Sync {
   getConfig(): SyncConfig | null {
     return this.config;
   }
+  /** The repository last connected in this session, to offer again after a disconnect. */
+  lastConfig(): SyncConfig | null {
+    return this.last;
+  }
+  private last: SyncConfig | null = null;
   status(): SyncStatus {
     return this.current;
   }
@@ -73,8 +80,9 @@ export class Sync {
     window.addEventListener('online', () => void this.run());
   }
 
-  /** The user changed something. */
-  changed(): void {
+  /** The user changed something; `ids` are the records they changed. */
+  changed(ids: string[] = []): void {
+    noteTouched(ids);
     if (!this.config) return;
     this.dirty = true;
     window.clearTimeout(this.timer);
@@ -126,10 +134,10 @@ export class Sync {
         this.engine = new Engine({ state: this.state, gh: this.gh, repo: config.repo, folder: config.folder, base: config.base, kv: localStorage, onPulled: this.onPulled });
       }
       const result = await this.engine.sync();
-      if (this.config === config) this.setStatus({ phase: 'idle', at: Date.now(), branch: result.branch });
+      if (this.config === config) this.setStatus({ phase: 'idle', at: Date.now(), branch: result.branch, ...(result.warning ? { warning: result.warning } : {}) });
     } catch (e) {
       const status = (e as { status?: number }).status;
-      const error = status === 401 ? 'GitHub no longer accepts this sign-in. Disconnect and connect again.' : e instanceof Error ? e.message : String(e);
+      const error = status === 401 ? 'GitHub no longer accepts this sign-in. Disconnect and connect again; nothing on this device is lost.' : e instanceof Error && e.message ? e.message : 'Sync failed';
       if (this.config === config) this.setStatus({ ...this.current, phase: 'error', error });
       this.dirty = true; // retried on the next poll, change or return to the app
     } finally {
@@ -151,12 +159,14 @@ export class Sync {
     folder = folder.trim().replace(/^\/+|\/+$/g, '');
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Enter the repository as owner/name.');
     if (!tokens.token.trim()) throw new Error('Enter a token.');
-    const draft: SyncConfig = { ...tokens, token: tokens.token.trim(), repo, folder, base: 'main', user: '' };
+    const draft: SyncConfig = { ...tokens, token: tokens.token.trim(), repo, folder, base: 'main', user: '', isPublic: false };
     const gh = await this.client(draft);
     let info;
+    let empty = false;
     try {
       draft.user = await gh.user();
       info = await gh.repoInfo();
+      empty = (await gh.branch(info.defaultBranch)) === null;
     } catch (e) {
       const status = (e as { status?: number }).status;
       if (status === 401) throw new Error('GitHub did not accept the token.');
@@ -164,7 +174,10 @@ export class Sync {
       throw e;
     }
     if (!info.canPush) throw new Error(`This sign-in cannot write to ${repo}.`);
+    if (empty) throw new Error(`${repo} is empty. Add a first commit (a README will do), then connect.`);
+    if (!info.allowsSquash) throw new Error(`${repo} does not allow squash merging, which is how each day becomes one commit. Switch it on under Settings → General → Pull Requests, then connect.`);
     draft.base = info.defaultBranch;
+    draft.isPublic = !info.isPrivate;
     this.config = draft;
     saveConfig(draft);
     this.engine = null;
@@ -194,8 +207,13 @@ export class Sync {
     this.signInCancelled = true;
   }
 
-  /** Stop syncing and forget the token. The repository and this device's data are left as they are. */
+  /**
+   * Stop syncing and forget the token. The repository and this device's data
+   * are left as they are, and so is the record of what was last synced:
+   * connecting to the same repository again carries on from there.
+   */
   disconnect(): void {
+    this.last = this.config;
     this.config = null;
     this.engine = null;
     window.clearTimeout(this.timer);
@@ -207,8 +225,13 @@ export class Sync {
   async installWorkflow(): Promise<void> {
     const config = this.config;
     if (!config) return;
-    const [{ default: template }, gh] = await Promise.all([import('./close-day.yml?raw'), this.client(config)]);
-    const yml = template.replace('__TIMEZONE__', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC').replace('__BASE__', config.base);
+    const [{ default: template }, { closeDayCron }, gh] = await Promise.all([import('./close-day.yml?raw'), import('./workflow'), this.client(config)]);
+    // The zone the repository's files use; this device's until a first sync has read config.md.
+    const tz = this.engine?.zone().name ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+    const yml = template
+      .replace('__TIMEZONE__', tz)
+      .replace('__BASE__', config.base)
+      .replace("'20 * * * *'", `'${closeDayCron(tz, Date.now())}'`);
     try {
       await gh.putFile('.github/workflows/todo-close-day.yml', yml, 'Add the Quick Todo close-day workflow', config.base);
     } catch (e) {

@@ -23,11 +23,13 @@ import {
   updateSchedule,
 } from './store';
 import { Sync } from './sync';
+import { TTL_ID } from './sync/ids';
+import { keepPlannedDates } from './sync/zone';
 import type { Theme } from './types';
 import { renderCalendar, type CalendarActions } from './ui/calendar';
 import { formatDateTime, toast } from './ui/dom';
 import { renderExpired } from './ui/expired';
-import { mountList, refreshTimers, renderList, type ListActions } from './ui/list';
+import { listBusy, mountList, refreshTimers, renderList, type ListActions } from './ui/list';
 import { renderSettings, type SettingsActions } from './ui/settings';
 
 const FOCUS_KEY = 'quicktodo.focusOnLaunch';
@@ -37,8 +39,10 @@ const FOCUS_KEY = 'quicktodo.focusOnLaunch';
 //    no bridge calls, no plugin imports evaluated before this completes.
 // ---------------------------------------------------------------------------
 const state = load();
+// Planned tasks belong to a calendar date; keep them on it if the device changed time zone.
+const rezoned = keepPlannedDates(state.planned);
 const startup = sweep(state, Date.now());
-if (startup.expired || startup.scheduled || startup.planned) save(state);
+if (rezoned || startup.expired || startup.scheduled || startup.planned) save(state);
 
 const $ = <T extends Element>(sel: string) => document.querySelector(sel) as T;
 const pages = {
@@ -53,17 +57,23 @@ mountList($<HTMLUListElement>('#list'), $<HTMLElement>('#empty'));
 
 // GitHub sync (off unless set up in Settings). Constructing it only reads its
 // settings; nothing touches the network until deferredInit starts it.
-const sync = new Sync(state, () => {
+const sync = new Sync(state, function pulled() {
   save(state);
+  // Rebuilding the list would cut off an edit or a drag in progress: wait for it to finish.
+  if (listBusy()) {
+    setTimeout(pulled, 400);
+    return;
+  }
   rerenderList();
   const route = currentRoute();
   // Leave a page alone while someone is typing into it.
   if (route !== 'todo' && !pages[route].contains(document.activeElement)) showRoute(false);
 });
 
-function persist(): void {
+/** Save after something the user did. `ids` are the records they changed, so sync knows these are their edits. */
+function persist(...ids: string[]): void {
   save(state);
-  sync.changed();
+  sync.changed(ids);
 }
 
 function rerenderList(): void {
@@ -73,12 +83,12 @@ function rerenderList(): void {
 const listActions: ListActions = {
   toggle(id) {
     if (toggleItem(state, id, Date.now())) {
-      persist();
+      persist(id);
       rerenderList();
     }
   },
   edit(id, text) {
-    if (editItem(state, id, text)) persist();
+    if (editItem(state, id, text)) persist(id);
     rerenderList();
   },
   remove(id) {
@@ -90,14 +100,14 @@ const listActions: ListActions = {
   },
   renew(id) {
     if (renewItem(state, id, Date.now())) {
-      persist();
+      persist(id);
       refreshTimers(state);
     }
   },
   setHoursLeft(id, hours) {
     const now = Date.now();
     if (!setItemHoursLeft(state, id, hours, now)) return;
-    persist();
+    persist(id);
     refreshTimers(state);
     toast(`Expires ${formatDateTime(now + hours * 3_600_000)}`);
   },
@@ -150,7 +160,7 @@ const calendarActions: CalendarActions = {
     const now = Date.now();
     const added = day <= now ? addItem(state, text, now) : addPlanned(state, text, day, now);
     if (!added) return;
-    persist();
+    persist(added.id);
     // The todo page is only hidden, so keep it current for when the user switches back.
     rerenderList();
     toast(day <= now ? 'Added to today' : 'Planned');
@@ -171,7 +181,7 @@ const settingsActions: SettingsActions = {
   },
   setTtlHours(hours) {
     if (!setTtlHours(state, hours)) return false;
-    persist();
+    persist(TTL_ID);
     // The clocks' tooltips name the lifetime.
     refreshTimers(state);
     return true;
@@ -179,11 +189,10 @@ const settingsActions: SettingsActions = {
   addSchedule(text, cron) {
     if (!text.trim()) return 'Enter the task text.';
     try {
-      addSchedule(state, text, cron, Date.now());
+      persist(addSchedule(state, text, cron, Date.now()).id);
     } catch (e) {
       return e instanceof Error ? e.message : 'Invalid schedule';
     }
-    persist();
     toast('Scheduled task added');
     return null;
   },
@@ -195,7 +204,7 @@ const settingsActions: SettingsActions = {
     } catch (e) {
       return e instanceof Error ? e.message : 'Invalid schedule';
     }
-    persist();
+    persist(id);
     toast('Scheduled task updated');
     return null;
   },
@@ -204,7 +213,7 @@ const settingsActions: SettingsActions = {
     const s = state.schedules.find((x) => x.id === id);
     if (s && enabled && !s.enabled) s.checkedAt = Date.now();
     updateSchedule(state, id, { enabled });
-    persist();
+    persist(id);
   },
   deleteSchedule(id) {
     deleteSchedule(state, id);
@@ -222,8 +231,9 @@ const settingsActions: SettingsActions = {
       .text()
       .then((text) => {
         const data = fromCsv(text, ttlMs(state));
+        const had = new Set([...state.items, ...state.expired, ...state.planned].map((x) => x.id));
         const added = mergeImport(state, data);
-        persist();
+        persist(...[...data.items, ...data.expired, ...data.planned].map((x) => x.id).filter((id) => !had.has(id)));
         tick(); // imported timers may already have run out
         rerenderList();
         renderSettings(pages.settings, state, settingsActions);
@@ -270,8 +280,9 @@ function setupAddForm(): void {
   const input = $<HTMLInputElement>('#add-input');
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (addItem(state, input.value, Date.now())) {
-      persist();
+    const added = addItem(state, input.value, Date.now());
+    if (added) {
+      persist(added.id);
       rerenderList();
     }
     input.value = '';

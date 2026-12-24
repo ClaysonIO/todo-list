@@ -79,9 +79,10 @@ export class GitHub {
     return (await this.json<{ login: string }>('GET', '/user'))!.login;
   }
 
-  async repoInfo(): Promise<{ defaultBranch: string; canPush: boolean }> {
-    const r = (await this.json<{ default_branch: string; permissions?: { push?: boolean } }>('GET', `/repos/${this.repo}`))!;
-    return { defaultBranch: r.default_branch, canPush: r.permissions?.push !== false };
+  async repoInfo(): Promise<{ defaultBranch: string; canPush: boolean; isPrivate: boolean; allowsSquash: boolean }> {
+    const r = (await this.json<{ default_branch: string; private?: boolean; allow_squash_merge?: boolean; permissions?: { push?: boolean } }>('GET', `/repos/${this.repo}`))!;
+    // allow_squash_merge is only shown to people who can push; absent means unknown, not off.
+    return { defaultBranch: r.default_branch, canPush: r.permissions?.push !== false, isPrivate: r.private !== false, allowsSquash: r.allow_squash_merge !== false };
   }
 
   /** Branches whose name starts with `prefix`. */
@@ -160,14 +161,26 @@ export class GitHub {
     return list[0]?.number ?? null;
   }
 
+  /** Whether a pull request from `head` into `base` was merged. */
+  async wasMerged(head: string, base: string): Promise<boolean> {
+    const owner = this.repo.split('/')[0];
+    const list = (await this.json<Array<{ merged_at: string | null }>>('GET', `pulls?state=closed&per_page=20&head=${encodeURIComponent(`${owner}:${head}`)}&base=${encodeURIComponent(base)}`))!;
+    return list.some((p) => p.merged_at !== null);
+  }
+
   async createPull(head: string, base: string, title: string, body: string): Promise<number> {
     return (await this.json<{ number: number }>('POST', 'pulls', { head, base, title, body }))!.number;
   }
 
-  /** Squash-merge a pull request. False when GitHub will not merge it (yet): conflicts, or still checking. */
-  async squash(pull: number, title: string): Promise<boolean> {
-    const res = await this.send('PUT', `pulls/${pull}/merge`, { merge_method: 'squash', commit_title: title, commit_message: '' });
-    if (res.status === 405 || res.status === 409) return false;
+  /**
+   * Squash-merge a pull request, but only if its branch is still at `sha`,
+   * so a commit pushed a moment ago is never left out. False when GitHub
+   * will not merge it (yet): conflicts, still checking, the branch moved,
+   * or a rule of the repository forbids it.
+   */
+  async squash(pull: number, title: string, sha: string): Promise<boolean> {
+    const res = await this.send('PUT', `pulls/${pull}/merge`, { merge_method: 'squash', commit_title: title, commit_message: '', sha });
+    if (res.status === 405 || res.status === 409 || res.status === 422) return false;
     if (!res.ok) return this.fail(res);
     return true;
   }
