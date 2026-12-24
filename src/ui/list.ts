@@ -27,6 +27,11 @@ let listEl: HTMLUListElement;
 let emptyEl: HTMLElement;
 let editingId: string | null = null;
 
+/** True while a row is being edited or dragged: rebuilding the list now would throw that away. */
+export function listBusy(): boolean {
+  return editingId !== null || document.querySelector('.list .dragging') !== null;
+}
+
 export function mountList(list: HTMLUListElement, empty: HTMLElement): void {
   listEl = list;
   emptyEl = empty;

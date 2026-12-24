@@ -15,6 +15,8 @@ export interface ExpiredItem {
   text: string;
   createdAt: number;
   expiredAt: number;
+  /** When its timer would have run out; absent on history recorded before this was stored. */
+  expiresAt?: number;
   done: boolean;
   /** When it was checked; absent on history recorded before this was stored. */
   doneAt?: number | null;

@@ -11,9 +11,39 @@ export const MAX_EXPIRED = 2000; // history cap so localStorage never balloons
 export const STORAGE_KEY = 'quicktodo.v1';
 export const THEME_KEY = 'quicktodo.theme';
 
-export function uid(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+export const ID_LENGTH = 6;
+const ID_SPACE = 36 ** ID_LENGTH;
+
+/** Ids held outside state (records GitHub sync knows about) that a new id must also avoid. */
+let idGuard: (id: string) => boolean = () => false;
+export function setIdGuard(taken: (id: string) => boolean): void {
+  idGuard = taken;
+}
+
+function randomId(): string {
+  let n: number;
+  if (typeof crypto !== 'undefined' && 'getRandomValues' in crypto) {
+    const [a, b] = crypto.getRandomValues(new Uint32Array(2));
+    n = (a! * 0x100000 + (b! >>> 12)) % ID_SPACE;
+  } else {
+    n = Math.floor(Math.random() * ID_SPACE);
+  }
+  return n.toString(36).padStart(ID_LENGTH, '0');
+}
+
+/**
+ * A new id: six characters of 0-9a-z, short enough to read in the markdown
+ * lines GitHub sync writes. Six random characters alone would start to
+ * repeat over a lifetime of tasks (about 2.2 billion values), so an id is
+ * redrawn if `state` or sync already holds it.
+ */
+export function uid(state?: State): string {
+  for (;;) {
+    const id = randomId();
+    if (idGuard(id)) continue;
+    if (state && [state.items, state.expired, state.planned, state.schedules].some((list) => list.some((x) => x.id === id))) continue;
+    return id;
+  }
 }
 
 export function emptyState(): State {
@@ -92,7 +122,7 @@ export function addItem(state: State, text: string, now: number): Item | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   const item: Item = {
-    id: uid(),
+    id: uid(state),
     text: trimmed,
     createdAt: now,
     expiresAt: now + ttlMs(state),
@@ -192,10 +222,29 @@ function expire(state: State, item: Item, at: number, reason: ExpiryReason): voi
     text: item.text,
     createdAt: item.createdAt,
     expiredAt: at,
+    expiresAt: item.expiresAt,
     done: item.done,
     doneAt: item.doneAt,
     reason,
   });
+}
+
+/**
+ * Id of the item a schedule adds for the run at `fired`: a hash of the two,
+ * so every device derives the same id for the same run.
+ */
+export function scheduledItemId(scheduleId: string, fired: number): string {
+  let h = 0x811c9dc5;
+  for (const c of `${scheduleId}@${Math.floor(fired / 60_000)}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+  return (h % ID_SPACE).toString(36).padStart(ID_LENGTH, '0');
+}
+
+/** First 01:00 local time strictly after `ts`. */
+export function nextNightlyBoundary(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(NIGHTLY_HOUR, 0, 0, 0);
+  if (d.getTime() <= ts) d.setDate(d.getDate() + 1);
+  return d.getTime();
 }
 
 export interface SweepResult {
@@ -253,7 +302,8 @@ export function sweep(state: State, now: number): SweepResult {
     const fired = lastFiredBetween(spec, schedule.checkedAt, now);
     if (fired !== null) {
       state.items.unshift({
-        id: uid(),
+        // Derived from the run, so two synced devices firing the same run add one item, not two.
+        id: scheduledItemId(schedule.id, fired),
         text: schedule.text,
         createdAt: fired,
         expiresAt: now + ttlMs(state),
@@ -294,7 +344,7 @@ export function addPlanned(state: State, text: string, day: number, now: number)
   if (!trimmed) return null;
   const d = new Date(day);
   d.setHours(0, 0, 0, 0);
-  const planned: Planned = { id: uid(), text: trimmed, at: d.getTime(), createdAt: now };
+  const planned: Planned = { id: uid(state), text: trimmed, at: d.getTime(), createdAt: now };
   state.planned.push(planned);
   return planned;
 }
@@ -313,7 +363,7 @@ export function deletePlanned(state: State, id: string): boolean {
 export function addSchedule(state: State, text: string, cron: string, now: number): Schedule {
   parseCron(cron); // throws on invalid input
   const schedule: Schedule = {
-    id: uid(),
+    id: uid(state),
     text: text.trim(),
     cron: cron.trim(),
     enabled: true,

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Privacy Policy · Quick Todo</title>
-    <meta name="description" content="Quick Todo collects no data. Everything stays on your device unless you export it yourself." />
+    <meta name="description" content="Quick Todo collects no data. Everything stays on your device unless you export it or turn on sync to your own GitHub repository." />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="style.css" />
   </head>
@@ -22,24 +22,25 @@
 
     <main class="wrap">
       <h1>Privacy Policy</h1>
-      <p class="meta">Effective October 26, 2026</p>
+      <p class="meta">Effective December 23, 2026</p>
 
       <p class="callout">
         <strong>In short:</strong> Quick Todo collects nothing. Your todos stay on your device. Nothing leaves it
-        unless you choose to export your data and send it somewhere yourself.
+        unless you choose to export your data or switch on sync to a GitHub repository of your own.
       </p>
 
       <h2>What we collect</h2>
       <p>
         Nothing. Quick Todo has no accounts, no analytics, no advertising, no crash reporting and no tracking of any
-        kind. The app does not send your todos, settings or any information about you or your device to us or to
-        anyone else.
+        kind. The app does not send your todos, settings or any information about you or your device to us. It
+        sends them to GitHub only if you switch on GitHub sync, described below.
       </p>
 
       <h2>Where your data is stored</h2>
       <p>
         Your todos, scheduled tasks, history and settings are stored only on your device, in the app's private
-        storage. We have no server and no copy of your data. Uninstalling the app or clearing its data deletes it.
+        storage. We have no server and no copy of your data. Uninstalling the app or clearing its data deletes it
+        from the device. If you switch on GitHub sync, a copy is also kept in the repository you choose.
       </p>
 
       <h2>When data leaves your device</h2>
@@ -51,8 +52,18 @@
           storage. Once it's there, that service's privacy policy applies.
         </li>
         <li>
+          <strong>GitHub sync.</strong> Off unless you set it up in Settings. When it is on, the app sends your
+          todos, scheduled tasks, history and item lifetime to the GitHub repository you name, as markdown files,
+          and reads them back. It talks only to GitHub, using the access token you give it or receive by signing
+          in. The token is stored in the app's private storage on your device. Anyone who can read that repository
+          can read your todos, and GitHub's privacy policy applies to what is stored there. Disconnecting in
+          Settings stops the syncing and removes the token from the device (a record of what was last synced
+          stays on the device, so that reconnecting does not lose changes); the files already in the repository
+          stay until you delete them.
+        </li>
+        <li>
           <strong>Android backup.</strong> If you have turned on backup in your device settings, Android may include
-          the app's data in your device backup to your Google account, as it does for most apps. Google handles that
+          the app's data, including a GitHub access token if sync is on, in your device backup to your Google account, as it does for most apps. Google handles that
           backup. We cannot see or access it. You can turn it off in your device's backup settings.
         </li>
       </ul>
@@ -60,7 +71,7 @@
       <h2>Permissions</h2>
       <p>
         The app does not ask for access to your contacts, location, camera, microphone or files. Android grants it
-        internet access by default, but the app does not use it to send any data.
+        internet access by default; the app uses it only for GitHub sync, and only when you have switched that on.
       </p>
 
       <h2>Children</h2>
